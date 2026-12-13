@@ -332,7 +332,7 @@ static bool r_ready, r_on;
 // What ran (p4RenderStats, for tests and the log): objects submitted in C (with Phaser's batch
 // handler / with the game's), container children passed the multipliers, children rendered with
 // Phaser's round trip, runs left to Phaser's SubmitterQuad.run.
-static double st_native, st_custom, st_child_fast, st_child_ct, st_child_slow, st_run_js, st_nine, st_bt, st_bt_chars;
+static double st_native, st_custom, st_child_fast, st_child_ct, st_child_slow, st_run_js, st_nine, st_bt, st_bt_chars, st_child_set, st_child_set_fast;
 
 // Prototypes of children whose alpha / scroll factor accessors and methods are Phaser's (asked of
 // js/fastpath4.js protoOk once per prototype): 1, an object with Phaser's Alpha (the container
@@ -1426,9 +1426,11 @@ static int child_nine(JSContext *ctx, JSValueConst child, JSValueConst dctx, JSV
 
 // A container child drawn with the multipliers: an image, sprite or text whose render step is
 // Phaser's, submitted by the native SubmitterQuad.run with Phaser's setRenderOptions (the game's
-// own read the object, and might read its alpha). 1: drawn; 0: not one (the caller does what
-// Phaser does); -1.
-static int child_fast(JSContext *ctx, JSValueConst child, JSValueConst dctx, JSValueConst camera, JSValueConst tm, const mul_t *m) {
+// own read the object, and might read its alpha), or with any setRenderOptions when fields_set
+// (the container's multipliers already set on the child, m off). 1: drawn; 0: not one (the
+// caller does what Phaser does); -1.
+static int child_fast(JSContext *ctx, JSValueConst child, JSValueConst dctx, JSValueConst camera, JSValueConst tm, const mul_t *m,
+                      bool fields_set) {
     int ok = proto_fast(ctx, child);
     if (ok != 1) return ok < 0 ? -1 : 0;
     JSValue steps = JS_GetProperty(ctx, child, AT[A__renderSteps]);
@@ -1443,7 +1445,7 @@ static int child_fast(JSContext *ctx, JSValueConst child, JSValueConst dctx, JSV
     JSValue sub = role_node(ctx, child, AT[A_Submitter]);
     if (JS_IsException(sub)) return -1;
     JSValue run = JS_GetProperty(ctx, sub, AT[A_run]), sro = JS_GetProperty(ctx, sub, AT[A_setRenderOptions]);
-    bool mine = same_fn(run, run_fn) && same_fn(sro, FN[F_setRenderOptions]);
+    bool mine = same_fn(run, run_fn) && (fields_set || same_fn(sro, FN[F_setRenderOptions]));
     JS_FreeValue(ctx, run);
     JS_FreeValue(ctx, sro);
     int r = 0;
@@ -1613,7 +1615,7 @@ static JSValue js_p4_container(JSContext *ctx, JSValueConst this_val, int argc, 
             JS_FreeValue(ctx, chbm);
         }
         {
-            int f = child_fast(ctx, child, cur, camera, tm, &m);
+            int f = child_fast(ctx, child, cur, camera, tm, &m, false);
             if (f < 0) goto child_out;
             if (f) { rc = 0; st_child_fast++; goto child_out; }
             f = child_container(ctx, renderer, child, cur, tm, children, i, &m);
@@ -1627,6 +1629,43 @@ static JSValue js_p4_container(JSContext *ctx, JSValueConst this_val, int argc, 
             if (f) { rc = 0; goto child_out; }
         }
         st_child_slow++;
+        {   // Phaser's Alpha and ScrollFactor (proto_fast 1): their fields set as setScrollFactor(x, y)
+            // and setAlpha(tl, tr, bl, br) set them, without the ~20 calls (1.1.20).
+            int pf = proto_fast(ctx, child);
+            if (pf < 0) goto child_out;
+            if (pf == 1) {
+                static const int corner[4] = {A__alphaTL, A__alphaTR, A__alphaBL, A__alphaBR};
+                for (int k = 0; k < 4; k++) {
+                    a[k] = JS_GetProperty(ctx, child, AT[corner[k]]);
+                    if (JS_IsException(a[k])) goto child_out;
+                }
+                csx = JS_GetProperty(ctx, child, AT[A_scrollFactorX]);
+                csy = JS_GetProperty(ctx, child, AT[A_scrollFactorY]);
+                if (JS_IsException(csx) || JS_IsException(csy)) goto child_out;
+                if (snum(ctx, child, A_scrollFactorX, to_num(ctx, csx) * m.sfx) ||
+                    snum(ctx, child, A_scrollFactorY, to_num(ctx, csy) * m.sfy)) goto child_out;
+                for (int k = 0; k < 4; k++)
+                    if (snum(ctx, child, corner[k], clamp01(to_num(ctx, a[k]) * m.alpha))) goto child_out;
+                // Then, for a sprite, image or text with the native SubmitterQuad.run and a setRenderOptions
+                // of the game's (which reads the fields just set), its renderer as child_fast has it.
+                mul_t m0 = {1, 1, 1, false};
+                int f = child_fast(ctx, child, cur, camera, tm, &m0, true);
+                if (f < 0) goto child_out;
+                if (f) st_child_set_fast++;
+                else {
+                    JSValue idx = JS_NewInt64(ctx, i);
+                    JSValueConst args[7] = {renderer, child, cur, tm, JS_UNDEFINED, children, idx};
+                    if (call_v(ctx, child, A_renderWebGLStep, 7, args)) goto child_out;
+                }
+                for (int k = 0; k < 4; k++)
+                    if (snum(ctx, child, corner[k], clamp01(to_num(ctx, a[k])))) goto child_out;
+                if (sset(ctx, child, A_scrollFactorX, JS_DupValue(ctx, csx)) ||
+                    sset(ctx, child, A_scrollFactorY, JS_DupValue(ctx, csy))) goto child_out;
+                st_child_set++;
+                rc = 0;
+                goto child_out;
+            }
+        }
         // Phaser's way: the multipliers set on the child around its render step.
         a[0] = JS_GetProperty(ctx, child, AT[A_alphaTopLeft]);
         if (JS_IsException(a[0])) goto child_out;
@@ -2303,6 +2342,8 @@ static JSValue js_p4_render_stats(JSContext *ctx, JSValueConst this_val, int arg
     JS_SetPropertyStr(ctx, o, "bitmapChars", JS_NewFloat64(ctx, st_bt_chars));
     JS_SetPropertyStr(ctx, o, "childContainer", JS_NewFloat64(ctx, st_child_ct));
     JS_SetPropertyStr(ctx, o, "childSlow", JS_NewFloat64(ctx, st_child_slow));
+    JS_SetPropertyStr(ctx, o, "childSlowSetInC", JS_NewFloat64(ctx, st_child_set));
+    JS_SetPropertyStr(ctx, o, "childSlowSubmitted", JS_NewFloat64(ctx, st_child_set_fast));
     JS_SetPropertyStr(ctx, o, "runJS", JS_NewFloat64(ctx, st_run_js));
     JS_SetPropertyStr(ctx, o, "drawsNative", JS_NewFloat64(ctx, st_draws_native));
     JS_SetPropertyStr(ctx, o, "drawsJS", JS_NewFloat64(ctx, st_draws_js));

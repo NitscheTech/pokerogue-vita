@@ -2280,3 +2280,33 @@ first creation of programs (Phaser's DeepCopy and createVAO on a getCurrentProgr
   and 11 texts / 54 characters a frame go through C. The live game installs it ("sprites" group).
 - Desktop, 240 bitmap texts of 2-3 characters in 10 containers (half with shadows): the scene's
   render 9.4-9.8 ms a frame with 1.1.18, 2.1 ms with 1.1.19.
+
+### Program lookups, starter icons and slow container children (runtime 1.1.20, 2026-12-13)
+- What was left in log306's battle profile (1.1.17, console) after the bitmap text: the native
+  container 11.7% self, getCurrentProgramSuite 8.0% (js/fastpath4.js group 3), the game's batch
+  handlers, and Phaser's way for container children the native paths don't take (Clamp 3.7%,
+  setAlpha 2.5% self). A desktop profile of a battle (live game, wave 4, after the starter screen)
+  had getCurrentProgramSuite at 10.3% and the starter icon loops (js/core.js sync, hider, flush) at
+  ~12% self; timed directly, the icon loops are far less (the sampler over-weights tight JS loops).
+- getCurrentProgramSuite: every hit went through the remembered configurations' additions,
+  comparing each one's disable flag (~21 lookups a frame, all hits). Additions' `disable` is now an
+  accessor that counts its changes (value and enumerability as before); with no change since, the
+  configuration last seen for a change count is found with one lookup. Desktop profile: 10.3% ->
+  2.4% self. tests/phaser4 switches smooth pixel art's additions on and off and compares the
+  program with Phaser's for each setting.
+- Starter icons: the starter screen's helper keeps 87 icons, each in its own hidden slot, so 55
+  hidden slots were recorded and checked before every frame (flush 0.036 ms a frame, desktop).
+  Each icon is now recorded with its outermost hidden container (the hidden screen): 0.005 ms.
+  The game's jump loop calls sync every frame of a jump (about a third of the frames); a pass costs
+  about the same as before (55 -> 63 us, desktop). tests/smoke: an icon in a hidden slot of a
+  hidden screen moves only once both are shown.
+- Slow container children: an object the native container can't pass the multipliers to (in the
+  game, the field's Pokémon and trainer sprites: their submitter's setRenderOptions is the game's,
+  which reads the object) had them set and restored with setScrollFactor and setAlpha, ~20 JS calls
+  each, then went through Phaser's render step and SpriteWebGLRenderer to the native submitter. With
+  Phaser's Alpha and ScrollFactor on its prototype, the fields are now set and restored in C as
+  those methods set them, and a sprite, image or text whose submitter's run is the native one is
+  submitted from C (child_fast). Live game, a battle: 459 of 519 such children a second (all but the
+  ones of other kinds). tests/phaser4: the custom-submitter sprites sit in a container with alpha and
+  a scroll factor, one with corner alphas and its own scroll factor; the GL calls match Phaser's and
+  their fields are back after each frame.

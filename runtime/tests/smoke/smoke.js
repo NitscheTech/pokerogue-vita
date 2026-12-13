@@ -277,6 +277,20 @@ async function run() {
       box.visible = true;
       P.flush();
       if (hidden.y !== 18 || shown.y !== 8) return "hidden icon not set when shown: " + hidden.y;
+      // In a hidden slot of a hidden screen: shown only when both are.
+      const screen = { visible: false }, slot = { visible: false, parentContainer: screen }, inSlot = { scene: {}, y: 0, parentContainer: slot };
+      h.icons.set(inSlot, { restY: 40, mode: 1 });
+      P.sync(h, true);
+      screen.visible = true;
+      P.flush();
+      if (inSlot.y !== 0) return "icon in a hidden slot moved when its screen was shown: " + inSlot.y;
+      screen.visible = false;
+      slot.visible = true;
+      P.flush();
+      if (inSlot.y !== 0) return "icon moved while its screen is hidden: " + inSlot.y;
+      screen.visible = true;
+      P.flush();
+      if (inSlot.y !== 38) return "icon not set when its slot and screen were shown: " + inSlot.y;
     }
   });
   await check("gamefix: the starter select screen's slots and filters come out the same rewritten", async () => {

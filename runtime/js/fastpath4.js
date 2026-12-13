@@ -169,7 +169,9 @@
   //    count the changes: finalizeTextureCount, with nothing else changed, leaves the same count as
   //    it is and gives another count the additions Phaser made for it before (unchanged: same name,
   //    not disabled), as Phaser's would put equal ones there; getCurrentProgramSuite remembers the
-  //    programs of the last few configurations, by change count and disable flags. Anything else
+  //    programs of the last few configurations, by change count and disable flags, and finds the
+  //    last one seen for a change count with one lookup while no addition's flag changed (1.1.20:
+  //    the scan of every remembered configuration's flags was ~10% of a frame's JS). Anything else
   //    runs Phaser's code.
   const SPF = W.ShaderProgramFactory && W.ShaderProgramFactory.prototype, Makers = W.ShaderAdditionMakers || {};
   const PM_CHANGES = ["addAddition", "removeAddition", "replaceAddition", "addFeature", "removeFeature", "clearFeatures",
@@ -217,9 +219,32 @@
       made.set(n, { tex: adds[i], cnt: adds[j], ver: pm._pkrVer });
       this._pkrTexCount = { cfg, adds, snap: adds.slice(), i, j, n, made, ver: pm._pkrVer };
     };
+    // Additions' disable flags as accessors that count their changes (dver), so a configuration seen
+    // before is found with one lookup by change count while no flag changed since. The value and the
+    // property's enumerability stay as they were (a new property, for an addition without one, is
+    // not enumerable).
+    let dver = 0;
+    const watched = new WeakSet();
+    const watch = (a) => {
+      if (watched.has(a)) return true;
+      if (!a || typeof a !== "object" || !Object.isExtensible(a)) return false;
+      const d = Object.getOwnPropertyDescriptor(a, "disable");
+      if (d && !(d.configurable && d.writable && "value" in d)) return false;
+      if (!d && "disable" in a) return false; // inherited: leave it
+      let v = d ? d.value : undefined;
+      Object.defineProperty(a, "disable", {
+        configurable: true, enumerable: d ? d.enumerable : false,
+        get() { return v; },
+        set(x) { if (x !== v) { v = x; dver++; } },
+      });
+      watched.add(a);
+      return true;
+    };
     const getCurrentProgramSuite = function getCurrentProgramSuite() {
       const cfg = this.currentConfig, keys = this._pkrSuiteKeys, factory = this.renderer.shaderProgramFactory;
       if (keys && this._pkrVer !== undefined && factory.getKey === getKey) {
+        const f = this._pkrFast && this._pkrFast.get(this._pkrVer);
+        if (f && f.cfg === cfg && f.dver === dver && this.programs[f.key] === f.suite) { suiteSkips++; return f.suite; }
         for (let i = 0; i < keys.length; i++) {
           const k = keys[i];
           if (k.ver !== this._pkrVer || k.cfg !== cfg) continue;
@@ -227,7 +252,11 @@
           let same = true;
           for (let x = 0; same && x < a.length; x++) same = !a[x].disable === on[x];
           const suite = same && this.programs[k.key];
-          if (suite) { suiteSkips++; return suite; }
+          if (suite) {
+            suiteSkips++;
+            if (k.watched) (this._pkrFast || (this._pkrFast = new Map())).set(k.ver, { cfg, dver, key: k.key, suite });
+            return suite;
+          }
         }
       }
       const suite = suiteJS.call(this);
@@ -237,7 +266,7 @@
         const key = getKey.call(factory, cfg.base, cfg.additions, cfg.features), adds = cfg.additions;
         if (this.programs[key] === suite) {
           const list = this._pkrSuiteKeys || (this._pkrSuiteKeys = []);
-          list.unshift({ ver: this._pkrVer, cfg, key, a: adds.slice(), on: adds.map((a) => !a.disable) });
+          list.unshift({ ver: this._pkrVer, cfg, key, a: adds.slice(), on: adds.map((a) => !a.disable), watched: adds.every(watch) });
           if (list.length > 8) list.length = 8;
         }
       }
@@ -256,7 +285,7 @@
       [Makers.MakeDefineTexCount, "811c9dc5", "MakeDefineTexCount"],
     ], [[BHQ, "finalizeTextureCount", finalizeTextureCount], [PMP, "getCurrentProgramSuite", getCurrentProgramSuite]]);
     if (groups.length && groups[groups.length - 1].name === "batches") for (const [o, m, f] of counted) o[m] = f;
-    rt.fp4BatchStats = () => ({ ftcSkips, suiteSkips });
+    rt.fp4BatchStats = () => ({ ftcSkips, suiteSkips, flagChanges: dver });
   }
 
   // 4. The update list (Phaser 3.90's fast path 3, js/fastpath.js; Phaser 4's code is the same):

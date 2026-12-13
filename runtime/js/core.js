@@ -391,19 +391,31 @@
   // 200 ms and every frame of a jump they set the y of all the helper's icons, and the starter
   // select screen's helper keeps ~90 icons, still moved all run long while the screen is hidden
   // (log145: 6-10% of a battle frame's JS). An icon Phaser won't draw (itself or a container it is
-  // in has visible false) is skipped and remembered with the hidden object; just before a frame is
+  // in has visible false) is skipped and remembered with its outermost hidden object; just before a frame is
   // drawn (the game's prerender event), a helper whose hidden object is shown again sets its icons
   // as the loop would have, from the same state (the loops run whenever that state changes). So a
   // drawn icon always has the y the game's code gives it. Destroyed icons are dropped (0.86).
   {
     const pending = new Set();
     let hooked = false;
-    const hider = (o) => { for (let c = o; c; c = c.parentContainer) if (c.visible === false) return c; return null; };
+    // The outermost hidden container from c up (null: all shown), once per container in a loop (the
+    // starter screen's icons are each in a slot of their own: hidden slots in a hidden screen); the
+    // pending helpers then wait on that one screen rather than on each slot (1.1.20: the jump loop
+    // runs every frame of a jump, and flush checked ~90 slots every frame).
+    const rootOf = (c, memo) => {
+      if (!c) return null;
+      let r = memo.get(c);
+      if (r !== undefined) return r;
+      r = rootOf(c.parentContainer, memo) || (c.visible === false ? c : null);
+      memo.set(c, r);
+      return r;
+    };
     const sync = (h, defer) => {
       let roots = null;
+      const memo = defer ? new Map() : null;
       for (const [icon, d] of h.icons) {
         if (!icon.scene) { h.icons.delete(icon); continue; }
-        const r = defer && hider(icon);
+        const r = defer && (rootOf(icon.parentContainer, memo) || (icon.visible === false ? icon : null));
         if (r) { (roots || (roots = new Set())).add(r); continue; }
         icon.y = d.restY + h.getCurrentOffset(d.mode);
       }

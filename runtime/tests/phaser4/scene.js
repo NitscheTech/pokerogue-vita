@@ -142,7 +142,7 @@ class TestScene extends Phaser.Scene {
     for (let i = 0; i < 6; i++) hud.add(this.add.image(i * 20, 0, "atlas", "f" + i).setScrollFactor(i % 2 ? 0 : 1));
     // Per-sprite uniforms (one draw each), loose and in a container, between ordinary sprites.
     const sub = new TestSubmitter(this.renderer.renderNodes), bh = new TestBatchHandler(this.renderer.renderNodes);
-    const field = this.add.container(600, 160);
+    const field = this.field = this.add.container(600, 160).setAlpha(0.75).setScrollFactor(0.5, 1);
     for (let i = 0; i < 8; i++) {
       const pal = new Float32Array(12);
       for (let k = 0; k < 12; k++) pal[k] = ((i * 7 + k * 3) % 10) / 10;
@@ -151,6 +151,7 @@ class TestScene extends Phaser.Scene {
         .setRenderNodeRole("BatchHandler", bh);
       field.add(s);
       if (i % 3 === 0) field.add(this.add.image(i * 22, 20, "atlas", "f" + (7 - i)));
+      if (i === 5) s.setAlpha(0.9, 0.4, 0.7, 1).setScrollFactor(0.25);
     }
     for (let i = 0; i < 4; i++) {
       this.add.image(600 + i * 30, 220, "atlas", "f" + (7 - i)).setScale(1.5)
@@ -255,17 +256,21 @@ async function run() {
   await nextFrames(game, 2);
   const s1 = globalThis.__native.p4RenderStats(), d = {};
   for (const k in s1) d[k] = (s1[k] - s0[k]) / 2;
-  report("phaser4: native sprite path used", d.native >= 50 && d.custom >= 12 && d.childFast >= 40 && d.childContainer >= 1 && d.nineSlice >= 4 && d.childSlow >= 1, JSON.stringify(d));
+  report("phaser4: native sprite path used", d.native >= 50 && d.custom >= 12 && d.childFast >= 40 && d.childContainer >= 1 && d.nineSlice >= 4 && d.childSlow >= 1 && d.childSlowSetInC >= 8 && d.childSlowSubmitted >= 6, JSON.stringify(d));
   // Bitmap texts drawn natively, loose and in containers (11 with something to draw, 40 characters
   // and 14 shadows).
   report("phaser4: bitmap texts drawn natively", d.bitmapText === 11 && d.bitmapChars === 54, JSON.stringify({ texts: d.bitmapText, chars: d.bitmapChars }));
   // Every draw went through the native drawElements (js/fastpath4.js 5).
   report("phaser4: draws made natively", d.drawsNative >= 20 && d.drawsJS === 0, JSON.stringify({ native: d.drawsNative, js: d.drawsJS }));
   // Containers in containers get the parent's alpha and scroll factor set for their render and back.
-  const rows = game.scene.getScene("test").rows, state = () => JSON.stringify(rows.map((c) => [c.alpha, c.renderFlags, c.scrollFactorX, c.scrollFactorY]));
+  // So do the children drawn Phaser's way (here the sprites with the test's submitter, whose
+  // setRenderOptions reads the object while its container's multipliers are set on it).
+  const rows = game.scene.getScene("test").rows, field = game.scene.getScene("test").field;
+  const state = () => JSON.stringify(rows.map((c) => [c.alpha, c.renderFlags, c.scrollFactorX, c.scrollFactorY])
+    .concat(field.list.map((c) => [c.alphaTopLeft, c.alphaTopRight, c.alphaBottomLeft, c.alphaBottomRight, c.renderFlags, c.scrollFactorX, c.scrollFactorY])));
   const before = state();
   await nextFrames(game, 2);
-  report("phaser4: containers in containers keep their alpha and scroll factor", state() === before, before);
+  report("phaser4: container children keep their alpha and scroll factor", state() === before, before);
   // The flushes found their texture count and program unchanged (js/fastpath4.js 3); the probe
   // below compares their GL calls with Phaser's.
   const b0 = rt.fp4BatchStats();
@@ -273,6 +278,22 @@ async function run() {
   const b1 = rt.fp4BatchStats();
   report("phaser4: batch flushes reuse the texture count and program", b1.ftcSkips > b0.ftcSkips && b1.suiteSkips > b0.suiteSkips,
     JSON.stringify({ texCount: (b1.ftcSkips - b0.ftcSkips) / 2, program: (b1.suiteSkips - b0.suiteSkips) / 2 }));
+  // Shader additions switched on and off again (smooth pixel art, as BatchHandlerQuad.updateShaderConfig
+  // does): the program found is Phaser's for each setting.
+  {
+    const pm = game.renderer.renderNodes.getNode("BatchHandlerQuad").programManager;
+    const adds = [pm.getAddition("SmoothPixelArt"), pm.getAddition("GetTexRes")];
+    const set = (off) => { for (const a of adds) a.disable = off; };
+    const pick = () => { const fast = pm.getCurrentProgramSuite(); fp.set(false); const own = pm.getCurrentProgramSuite(); fp.set(true); return [fast, own]; };
+    const ok = adds.every((a) => a && a.disable);
+    const [a0, b0] = pick(), [a0b] = pick();
+    set(false);
+    const [a1, b1] = pick();
+    set(true);
+    const [a2, b2] = pick();
+    report("phaser4: shader additions switched on and off pick Phaser's program", ok && a0 === b0 && a0b === a0 && a1 === b1 && a1 !== a0 && a2 === b2 && a2 === a0,
+      "flag changes " + rt.fp4BatchStats().flagChanges);
+  }
   // The update list (js/fastpath4.js 4): playing animations advance, a finished one stops, a sprite
   // added later animates too, and stopped ones leave the set.
   const scene = game.scene.getScene("test"), playing = rt.fp4Playing;
