@@ -16,6 +16,7 @@
 // 5. Draws: WebGLRenderer.drawElements (GL state, program, VAO, texture units) in C (1.1.15).
 // 6. Texts: drawn and uploaded when rendered, not at each change (Phaser 3.90's fast path 4, 1.1.22).
 // 7. Animation removal listeners: a sprite's AnimationState in a set, not the manager's list (1.1.22).
+// 8. Object setup: canvas pool, display list and container membership, array removal, text styles (1.1.23).
 //
 // localStorage PKR_FASTPATH=0 turns all of them off (as for Phaser 3), PKR_FP4_<name>=0 one of them.
 (function (g) {
@@ -674,6 +675,343 @@
       };
       rt.fp4AnimStates = (m) => (m && m._pkrStates ? m._pkrStates.size : 0); // tests
       N.log("[fastpath4] animation listeners: installed for good");
+    }
+  }
+
+  // 8. Object setup (Phaser 3.90's fast paths 6-8, 11 and 12, js/fastpath.js; Phaser 4's code for
+  //    these is the same): the game builds its screens anew each time they open (the party screen:
+  //    ~40 texts, its slots' containers and sprites), and building them scanned lists that grow with
+  //    the objects alive (log312, 1.1.22: the party screen took 0.35-0.43 s to open on the console,
+  //    a third of it in CanvasPool's scans for each text's canvas and its style's measuring canvas).
+  //    Installed for good; each only while Phaser's code is the one checked. PKR_FP4_setup=0 in
+  //    localStorage leaves Phaser's.
+  const setupStats = { canvasTexturesSkipped: 0, styles: 0, metricsHits: 0, lazyCopies: 0 };
+  rt.fp4SetupStats = () => Object.assign({}, setupStats); // tests
+  const CP = P.Display && P.Display.Canvas && P.Display.Canvas.CanvasPool;
+  const DLP = GO.DisplayList && GO.DisplayList.prototype, AU = P.Utils.Array, WRP = W.WebGLRenderer.prototype;
+  const TSP = GO.TextStyle && GO.TextStyle.prototype, TMP = P.Textures && P.Textures.TextureManager && P.Textures.TextureManager.prototype;
+  if (CP && DLP && TSP && TMP && !fpOff && !Object.prototype.hasOwnProperty.call(CP, "_pkrFast")) {
+    const before = groups.length;
+    offer("setup", [
+      [CP.create, "eeef7169", "CanvasPool.create"], [CP.remove, "117946a0", "CanvasPool.remove"],
+      [DLP.exists, "66eb0b24", "DisplayList.exists"], [DLP.add, "ff0484c7", "DisplayList.add"], [DLP.remove, "51263c22", "DisplayList.remove"],
+      [DLP.addChildCallback, "a5ca7d48", "DisplayList.addChildCallback"], [DLP.removeChildCallback, "967fe634", "DisplayList.removeChildCallback"],
+      [GOP.addToDisplayList, "582f16fa", "GameObject.addToDisplayList"], [GOP.removeFromDisplayList, "6529351", "GameObject.removeFromDisplayList"],
+      [ContainerP.add, "7919f61f", "Container.add"], [ContainerP.addHandler, "9bdcb6c8", "Container.addHandler"],
+      [ContainerP.removeHandler, "1ddc47bd", "Container.removeHandler"],
+      [AU.Remove, "cd7a8446", "Utils.Array.Remove"], [AU.RemoveAt, "6873079", "Utils.Array.RemoveAt"],
+      [WRP.deleteTexture, "145eb061", "WebGLRenderer.deleteTexture"], [WRP.deleteFramebuffer, "133d0e65", "WebGLRenderer.deleteFramebuffer"],
+      [WRP.deleteProgram, "edc6fb5e", "WebGLRenderer.deleteProgram"], [WRP.deleteBuffer, "dbb800b0", "WebGLRenderer.deleteBuffer"],
+      [TSP.setStyle, "84c348f", "TextStyle.setStyle"], [TSP.update, "a6068bbf", "TextStyle.update"], [TMP.addCanvas, "cc79544c", "TextureManager.addCanvas"],
+    ], []);
+    if (groups.length > before) {
+      groups.pop();
+      CP._pkrFast = true;
+      installSetup();
+      N.log("[fastpath4] setup: installed for good");
+    }
+  }
+  function installSetup() {
+    // 8a. CanvasPool.create / remove: Phaser keeps one array of pooled canvases and scans all of it
+    //     to find a free one (create) or the ones to release (remove). A free list and lookup maps
+    //     make both constant-time; free canvases are reused most recently freed first.
+    const pool = CP.pool, Smoothing = P.Display.Canvas.Smoothing, CANVAS = P.CANVAS;
+    const origCreate = CP.create, origDisable = CP.disableSmoothing, origEnable = CP.enableSmoothing;
+    let smoothingOff = false;
+    const freeList = [], byCanvas = new Map(), byParent = new Map();
+    for (const c of pool) { byCanvas.set(c.canvas, c); if (c.parent) track(c); else { c._pkrFree = true; freeList.push(c); } }
+    function track(c) {
+      let set = byParent.get(c.parent);
+      if (!set) byParent.set(c.parent, (set = new Set()));
+      set.add(c);
+    }
+    function release(c) {
+      if (c.parent) {
+        const set = byParent.get(c.parent);
+        if (set) { set.delete(c); if (!set.size) byParent.delete(c.parent); }
+      }
+      c.parent = null;
+      c.canvas.width = 1;
+      c.canvas.height = 1;
+      if (!c._pkrFree) { c._pkrFree = true; freeList.push(c); }
+    }
+    CP.disableSmoothing = function () { smoothingOff = true; return origDisable.apply(this, arguments); };
+    CP.enableSmoothing = function () { smoothingOff = false; return origEnable.apply(this, arguments); };
+    CP.create = function (parent, width = 1, height = 1, canvasType = CANVAS, selfParent = false) {
+      if (canvasType !== CANVAS) return origCreate.apply(this, arguments); // not pooled
+      let c = null;
+      while (freeList.length) {
+        const f = freeList.pop();
+        f._pkrFree = false;
+        if (!f.parent && f.type === CANVAS) { c = f; break; }
+      }
+      if (!c) {
+        c = { parent, canvas: g.document.createElement("canvas"), type: canvasType };
+        pool.push(c);
+        byCanvas.set(c.canvas, c);
+      } else {
+        c.parent = parent;
+      }
+      const canvas = c.canvas;
+      if (selfParent) c.parent = canvas;
+      track(c);
+      canvas.width = width;
+      canvas.height = height;
+      if (smoothingOff) Smoothing.disable(canvas.getContext("2d", { willReadFrequently: false }));
+      return canvas;
+    };
+    CP.create2D = function (parent, width, height) { return CP.create(parent, width, height, CANVAS); };
+    CP.remove = function (parent) {
+      if (parent instanceof g.HTMLCanvasElement) {
+        const c = byCanvas.get(parent);
+        if (c) release(c);
+        return;
+      }
+      const set = byParent.get(parent);
+      if (set) for (const c of Array.from(set)) release(c);
+    };
+    // (CanvasPool.first, total and free still scan the pool, and stay right: the entries' parent
+    // fields are kept as Phaser keeps them.)
+    rt.fp4CanvasPool = () => ({ pool: pool.length, free: freeList.length, parents: byParent.size }); // tests
+
+    // 8b. A new Text's first GPU texture: the Text constructor registers its 1x1 canvas with the
+    //     texture manager (addCanvas makes, filters and uploads a GPU texture for it) and deletes that
+    //     texture right away. For the canvas of a Text being built (CanvasPool.create with a Text as
+    //     parent, then addCanvas of that canvas) no texture is made: the constructor then deletes
+    //     null and sets null, as it would have.
+    if (/deleteTexture\(this\.frame\.source\.glTexture\)/.test(String(GO.Text))) {
+      const poolCreate = CP.create, origAddCanvas = TMP.addCanvas, TextClass = GO.Text;
+      let pendingCanvas = null;
+      CP.create = function (parent) {
+        const c = poolCreate.apply(this, arguments);
+        if (parent instanceof TextClass && !parent.texture) pendingCanvas = c; // (its TextStyle measures with other canvases next)
+        return c;
+      };
+      const noTexture = () => null;
+      TMP.addCanvas = function (key, source) {
+        const r = this.game && this.game.renderer;
+        if (source !== pendingCanvas || !r || !r.gl) return origAddCanvas.apply(this, arguments);
+        pendingCanvas = null;
+        setupStats.canvasTexturesSkipped++;
+        const filter = r.setTextureFilter;
+        r.createCanvasTexture = noTexture;
+        r.setTextureFilter = function (t) { return t ? filter.apply(this, arguments) : this; };
+        try { return origAddCanvas.apply(this, arguments); } finally { delete r.createCanvasTexture; delete r.setTextureFilter; }
+      };
+    }
+
+    // 8c. Display list and container membership: Phaser checks membership by scanning the scene's
+    //     display list (thousands of objects) when an object is added or moved into a container, and
+    //     removes with indexOf and a JS shifting loop. An object's displayList / parentContainer field
+    //     already says where it is (DisplayList's add and remove callbacks keep it), so those are used.
+    const origDLAdd = DLP.add, origDLRemove = DLP.remove;
+    DLP.exists = function (child) {
+      if (!child || typeof child !== "object" || Array.isArray(child)) return this.list.indexOf(child) > -1;
+      if (child.displayList === this) return true;
+      this._pkrFresh = child; // not here: the add() that usually follows can skip its own scan
+      return false;
+    };
+    DLP.add = function (child, skipCallback) {
+      if (this._pkrFresh === child && child && !Array.isArray(child)) {
+        this._pkrFresh = null;
+        this.list.push(child);
+        if (!skipCallback && this.addCallback) this.addCallback.call(this, child);
+        return child;
+      }
+      this._pkrFresh = null;
+      return origDLAdd.apply(this, arguments);
+    };
+    DLP.remove = function (child, skipCallback) {
+      if (!child || Array.isArray(child)) return origDLRemove.apply(this, arguments);
+      const i = this.list.lastIndexOf(child); // recently added objects are near the end
+      if (i === -1) return null;
+      this.list.splice(i, 1);
+      if (!skipCallback && this.removeCallback) this.removeCallback.call(this, child);
+      return child;
+    };
+    const origContainerAdd = ContainerP.add, Layer = GO.Layer;
+    ContainerP.add = function (child) {
+      // Exclusive containers set child.parentContainer; a child that isn't ours isn't in the list.
+      // (Layers and full containers: Phaser's, which throws or drops them.)
+      if (this.exclusive && child && !(this.maxSize > 0)) {
+        if (!Array.isArray(child)) {
+          if (child.parentContainer !== this && !(Layer && child instanceof Layer)) {
+            this.list.push(child);
+            this.addHandler(child);
+            return this;
+          }
+        } else {
+          // Phaser's Add drops (and splices out of the caller's array) children already in the list.
+          let fresh = true;
+          for (let i = 0; i < child.length; i++) if (!child[i] || child[i].parentContainer === this || (Layer && child[i] instanceof Layer)) { fresh = false; break; }
+          if (fresh) {
+            for (let i = 0; i < child.length; i++) {
+              this.list.push(child[i]);
+              this.addHandler(child[i]);
+            }
+            return this;
+          }
+        }
+      }
+      return origContainerAdd.apply(this, arguments);
+    };
+    // 8d. Container.removeHandler unsubscribes the child's DESTROY event from this.remove, but
+    //     addHandler subscribed this.onChildDestroyed: every child taken out without being destroyed
+    //     keeps a listener, and one added back gets another (Phaser 3.90's 7b; log225: ~1,200 per
+    //     icon after 16 minutes on the starter screen, each removal then copying them all). The
+    //     listener addHandler made is taken off with the child. The stale ones only ever ran when the
+    //     child was destroyed: onChildDestroyed once per stale listener, for a child no longer in the list.
+    const GOE = GO.Events, origRemoveHandler = ContainerP.removeHandler;
+    ContainerP.removeHandler = function (child) {
+      if (child && typeof child.off === "function") child.off(GOE.DESTROY, this.onChildDestroyed, this);
+      return origRemoveHandler.call(this, child);
+    };
+
+    // 8e. Utils.Array.Remove / RemoveAt (Container.remove, Structs.List): Phaser shifts the rest of the
+    //     array down in a JS loop (SpliceOne); native splice does the same shift in C. The renderer's
+    //     wrapper lists (one entry per texture) are only walked as a whole (context restore), so a
+    //     deleted entry swaps with the last; the framebuffer stack keeps its order.
+    const origArrRemove = AU.Remove, origRemoveAt = AU.RemoveAt;
+    AU.Remove = function (array, item, callback, context) {
+      if (Array.isArray(item)) return origArrRemove.apply(this, arguments);
+      const i = array.indexOf(item);
+      if (i === -1) return null;
+      array.splice(i, 1);
+      if (callback) callback.call(context === undefined ? array : context, item);
+      return item;
+    };
+    AU.RemoveAt = function (array, index, callback, context) {
+      if (!(index >= 0 && index < array.length)) return origRemoveAt.apply(this, arguments); // throws
+      const item = array.splice(index, 1)[0];
+      if (callback) callback.call(context === undefined ? array : context, item);
+      return item;
+    };
+    const unordered = (array, item) => {
+      const i = array.indexOf(item);
+      if (i === -1) return;
+      const last = array.pop();
+      if (i < array.length) array[i] = last;
+    };
+    WRP.deleteTexture = function (t) {
+      if (!t) return;
+      unordered(this.glTextureWrappers, t);
+      t.destroy();
+      return this;
+    };
+    for (const [name, list] of [["deleteFramebuffer", "glFramebufferWrappers"], ["deleteProgram", "glProgramWrappers"], ["deleteBuffer", "glBufferWrappers"]]) {
+      WRP[name] = function (w) {
+        if (w) {
+          unordered(this[list], w);
+          w.destroy();
+        }
+        return this;
+      };
+    }
+
+    // 8f. TextStyle.setStyle: every Text builds a TextStyle, which reads ~26 settings through
+    //     GetAdvancedValue -> GetValue (two generic calls each, dotted paths split every time) and
+    //     measures the font's ascent and descent on a pooled canvas. The same logic with the paths
+    //     split once, and the metrics remembered per font and test string (cleared when a font loads).
+    const STYLE_PATHS = {
+      fontFamily: "fontFamily", fontSize: "fontSize", fontStyle: "fontStyle", backgroundColor: "backgroundColor",
+      color: "color", stroke: "stroke", strokeThickness: "strokeThickness", shadowOffsetX: "shadow.offsetX",
+      shadowOffsetY: "shadow.offsetY", shadowColor: "shadow.color", shadowBlur: "shadow.blur", shadowStroke: "shadow.stroke",
+      shadowFill: "shadow.fill", align: "align", maxLines: "maxLines", fixedWidth: "fixedWidth", fixedHeight: "fixedHeight",
+      resolution: "resolution", rtl: "rtl", testString: "testString", baselineX: "baselineX", baselineY: "baselineY",
+      wordWrapWidth: "wordWrap.width", wordWrapCallback: "wordWrap.callback", wordWrapCallbackScope: "wordWrap.callbackScope",
+      wordWrapUseAdvanced: "wordWrap.useAdvancedWrap",
+    };
+    let STYLE_MAP = null;
+    try {
+      // the defaults from a TextStyle built by Phaser's own code (so they are this build's)
+      const probe = new GO.TextStyle({ updateText() { return this; } }, {});
+      const keys = Object.keys(probe.toJSON()).filter((k) => k !== "metrics");
+      if (keys.length === Object.keys(STYLE_PATHS).length && keys.every((k, i) => Object.keys(STYLE_PATHS)[i] === k)) {
+        STYLE_MAP = keys.map((k) => {
+          const path = STYLE_PATHS[k];
+          const parts = path.includes(".") ? path.split(".") : null;
+          return { k, path, parts, top: parts ? parts[0] : path, def: probe[k], raw: k === "wordWrapCallback" || k === "wordWrapCallbackScope" };
+        });
+      }
+    } catch (e) { STYLE_MAP = null; }
+    // Phaser's GetValue(source, path, def) for a dotted or plain path.
+    function getValue(e, path, parts, def) {
+      if (!e || typeof e === "number") return def;
+      if (e.hasOwnProperty(path)) return e[path];
+      if (!parts) return def;
+      let a = e;
+      for (let i = 0; i < parts.length; i++) {
+        if (a && a.hasOwnProperty(parts[i])) a = a[parts[i]];
+        else return def;
+      }
+      return a;
+    }
+    const RND = P.Math.RND;
+    // Phaser's GetAdvancedValue.
+    function getAdvanced(e, path, parts, def) {
+      const a = getValue(e, path, parts, null);
+      if (a === null) return def;
+      if (Array.isArray(a)) return RND.pick(a);
+      if (typeof a === "object") {
+        if (a.hasOwnProperty("randInt")) return RND.integerInRange(a.randInt[0], a.randInt[1]);
+        if (a.hasOwnProperty("randFloat")) return RND.realInRange(a.randFloat[0], a.randFloat[1]);
+      } else if (typeof a === "function") return a(path);
+      return a;
+    }
+    const metricsCache = new Map();
+    let metricsGen = -1;
+    const noop = function () { return this; };
+    // MeasureText(style) is internal to Phaser; TextStyle.update(true) runs it (and then the
+    // parent's updateText, switched off here).
+    function measureFont(style) {
+      if (metricsGen !== (rt.fontGeneration | 0)) { metricsCache.clear(); metricsGen = rt.fontGeneration | 0; }
+      const key = style._font + "\u0001" + style.testString;
+      const hit = metricsCache.get(key);
+      if (hit) { setupStats.metricsHits++; return { ascent: hit.ascent, descent: hit.descent, fontSize: hit.fontSize }; }
+      const p = style.parent, own = Object.prototype.hasOwnProperty.call(p, "updateText"), saved = p.updateText;
+      p.updateText = noop;
+      try { style.update(true); } finally { if (own) p.updateText = saved; else delete p.updateText; }
+      const m = style.metrics;
+      metricsCache.set(key, { ascent: m.ascent, descent: m.descent, fontSize: m.fontSize });
+      return m;
+    }
+    rt.fp4MetricsClear = () => metricsCache.clear(); // tests
+    if (STYLE_MAP) {
+      const origSetStyle = TSP.setStyle;
+      rt.fp4OrigSetStyle = origSetStyle; // tests
+      TSP.setStyle = function setStyle(e, t, n) {
+        if (rt.fastStyle === false) return origSetStyle.apply(this, arguments);
+        setupStats.styles++;
+        if (t === undefined) t = true;
+        if (n === undefined) n = false;
+        // A key the config doesn't have gives the default (or the current value): Phaser's GetValue
+        // only reads own properties. The game's configs have a few of the ~30 keys.
+        const own = e && (typeof e === "object" || typeof e === "function") ? new Set(Object.getOwnPropertyNames(e)) : null;
+        for (let i = 0; i < STYLE_MAP.length; i++) {
+          const s = STYLE_MAP[i], c = n ? s.def : this[s.k];
+          if (s.k !== "fontSize" && (!own || (!own.has(s.top) && !own.has(s.path)))) this[s.k] = c;
+          else if (s.raw) this[s.k] = getValue(e, s.path, s.parts, c);
+          else if (e && s.k === "fontSize" && typeof e.fontSize === "number") this[s.k] = e.fontSize.toString() + "px";
+          else this[s.k] = getAdvanced(e, s.path, s.parts, c);
+        }
+        const font = getValue(e, "font", null, null);
+        if (font !== null) this.setFont(font, false);
+        this._font = [this.fontStyle, this.fontSize, this.fontFamily].join(" ").trim();
+        const fill = getValue(e, "fill", null, null);
+        if (fill !== null) this.color = fill;
+        const d = getValue(e, "metrics", null, false);
+        if (d) this.metrics = { ascent: getValue(d, "ascent", null, 0), descent: getValue(d, "descent", null, 0), fontSize: getValue(d, "fontSize", null, 0) };
+        else if (t || !this.metrics) this.metrics = measureFont(this);
+        return t ? this.parent.updateText() : this.parent;
+      };
+    }
+
+    // 8g. Utils.String.UUID (a texture key for every Text): its String.replace with a callback
+    //     answered in C (src/fastpath.c replaceWrap), only while UUID still uses that template.
+    if (N.replaceWrap && !rt.uuidWrap && /xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx/.test(String(P.Utils.String.UUID))) {
+      const wrapped = N.replaceWrap(String.prototype.replace);
+      Object.defineProperty(String.prototype, "replace", { value: wrapped, writable: true, configurable: true, enumerable: false });
+      rt.uuidWrap = true;
     }
   }
 

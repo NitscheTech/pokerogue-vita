@@ -2371,3 +2371,42 @@ first creation of programs (Phaser's DeepCopy and createVAO on a getCurrentProgr
   frame: 6.5 ms before, 0.2 ms after (plus one draw when rendered). 40 texts made as a screen
   makes them, each drawn once: 24.3 ms before, 14.1 ms after (all 40 reused when made again).
   75 sprites destroyed with 370 alive: 1.0 ms; the 75 removals from an array of 445 alone: 3.8 ms.
+
+### Screens opening: object setup ported from Phaser 3 (log312, runtime 1.1.23, 2026-12-13)
+- log312 (1.1.22, console, waves 63-68, 10 min): the first build the owner calls playable. Battle JS
+  p50 34.3 ms (log309: 32.6, a later biome); the typing stalls are gone. The longest frames left:
+  - the party screen opening (`populatePartySlots` → `PartySlot.setup` → `addTextObject`):
+    0.35-0.43 s, several times a wave. Samples in CanvasPool `create`/`first` (~50 ms), the text
+    measuring canvas (~35-40 ms), CanvasPool `remove` (~30 ms) and TextStyle `setStyle`.
+  - game code, not changed: the item bar rebuilt (`updateModifiers`, 0.25-0.85 s), the enemy's move
+    choice (`getNextMove`, 0.3-0.42 s), the item pool (`regenerateModifierPoolThresholds`, ~0.29 s),
+    the enemy added at a wave's start (~0.35 s) and saving (`JSON.stringify`, 0.3-0.4 s).
+- Cause: Phaser 4 keeps Phaser 3's object setup as it was, and the Phaser 3 fast paths for it
+  (js/fastpath.js) aren't loaded on Phaser 4. CanvasPool scans every pooled canvas for a free one and
+  for the one to remove (427 in the live game); a new Text's canvas gets a GPU texture that its
+  constructor deletes at once; TextStyle.setStyle goes through GetAdvancedValue for each of ~30 keys
+  and measures the font each time; each object added to the display list or a container is searched
+  for in the lists, and a removed child is spliced out after an indexOf.
+- 1.1.23, js/fastpath4.js 8 (setup), each function checked by its shape in the game's bundle:
+  - CanvasPool: a free list and a canvas → entry map. An entry's parent is set and cleared as
+    Phaser does, so its own `first`, `total` and `free` (a count) stay right.
+  - a new Text's canvas gets no texture in `addCanvas` (only while the Text constructor deletes it).
+  - DisplayList `exists` and `add`, and Container `add`, by the objects' own fields (displayList,
+    parentContainer) with Phaser's code when in doubt (a Layer, an object in another list).
+    Container's removeHandler also takes off the child's DESTROY listener (Phaser 4.2.1 leaves it,
+    so a child moved in and out of containers gathered listeners).
+  - Utils.Array Remove/RemoveAt and the renderer's delete* lists: one splice, no copies.
+  - TextStyle.setStyle: Phaser's defaults and key map read once; font metrics remembered per font and
+    test string (cleared when a font loads).
+  Installed for good. PKR_FP4_setup=0 or PKR_FASTPATH=0 in localStorage leaves Phaser's.
+- tests/phaser4: a destroyed text's pooled canvas goes to the next one, no texture made for a new
+  text's canvas, an image added to and removed from a container five times is in the scene's list or
+  the container's as in Phaser, with no DESTROY listener left, an object added twice stays once, a
+  Layer still throws, and setStyle gives Phaser's TextStyle (toJSON, font) for 7 configs, with
+  remembered metrics too. All pages pass.
+- Desktop, live game (2026-12-13, Phaser 4.2.1), 40 texts made as the party screen makes them:
+  Phaser's text 24.3 ms before, 15-17 ms after; drawn when rendered 14.1 ms before, 6-9 ms after.
+- The bot stopped once on the party screen (teaching a TM) with the prompt flag left set: a
+  message with a prompt still typing was replaced by "Choose a Pokémon." shown without typing, a
+  path of the game's showText that doesn't clear the flag (the cut timer's fields show it was
+  removed by showText). It happened on 1.1.22 too; the bot presses every 100 ms at speed 5.

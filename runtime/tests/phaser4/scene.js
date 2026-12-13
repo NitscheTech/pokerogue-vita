@@ -380,6 +380,56 @@ async function run() {
     report("phaser4: animation removal listeners kept in a set", n0 > 0 && n1 === n0 + 5 && n2 === n1 - 2 && n3 === n0 && stopped,
       JSON.stringify({ n0, n1, n2, n3, stopped }));
   }
+  // Object setup (js/fastpath4.js 8): pooled canvases reused and released, no GPU texture made and
+  // deleted for a new text, membership from the objects' fields, the DESTROY listener of a child
+  // taken out of a container removed with it, and text styles as Phaser's setStyle sets them.
+  {
+    const ss0 = rt.fp4SetupStats(), CPool = Phaser.Display.Canvas.CanvasPool;
+    const t1 = scene.add.text(0, 0, "a"), t2 = scene.add.text(0, 0, "b");
+    const p0 = CPool.pool.length;
+    t1.destroy();
+    const t3 = scene.add.text(0, 0, "c");
+    const reused = CPool.pool.length === p0 && CPool.total() === CPool.pool.filter((c) => c.parent).length;
+    const own = CPool.pool.filter((c) => c.parent === t2 || c.parent === t3).length === 2;
+    const ss1 = rt.fp4SetupStats();
+    const ct = scene.add.container(0, 0), img = scene.add.image(0, 0, "atlas", "f0");
+    const inScene = () => scene.children.list.filter((o) => o === img).length;
+    const steps = [inScene()];
+    for (let i = 0; i < 5; i++) { ct.add(img); steps.push(inScene(), ct.list.length); ct.remove(img); steps.push(inScene(), ct.list.length); }
+    const listeners = img.listenerCount(Phaser.GameObjects.Events.DESTROY);
+    ct.add([img, scene.add.image(0, 0, "atlas", "f1")]);
+    ct.add(img); // already there: Phaser keeps one
+    const twice = ct.list.length === 2 && ct.list.indexOf(img) === 0;
+    let layerThrows = false;
+    try { ct.add(scene.add.layer()); } catch (e) { layerThrows = true; }
+    ct.destroy();
+    report("phaser4: object setup (canvas pool, membership, container listeners)",
+      reused && own && ss1.canvasTexturesSkipped - ss0.canvasTexturesSkipped === 3 &&
+      steps.join() === "1,0,1,1,0,0,1,1,0,0,1,1,0,0,1,1,0,0,1,1,0" && listeners === 0 && twice && layerThrows,
+      JSON.stringify({ reused, own, skipped: ss1.canvasTexturesSkipped - ss0.canvasTexturesSkipped, steps: steps.join(), listeners, twice, layerThrows }));
+    for (const t of [t2, t3]) t.destroy();
+    // Styles: the fast setStyle against Phaser's on the same configs (TextStyle.toJSON), with and
+    // without remembered font metrics.
+    const fam = "monospace";
+    const configs = [{}, { fontFamily: fam, fontSize: "96px", color: "#f8f8f8" }, { fontSize: 48, fontStyle: "bold" },
+      { font: "24px " + fam, fill: "#ff0000", stroke: "#000000", strokeThickness: 3 },
+      { fontFamily: fam, fontSize: "20px", shadow: { offsetX: 4, offsetY: 3, color: "#101010", fill: true }, wordWrap: { width: 300, useAdvancedWrap: true } },
+      { fontFamily: fam, align: "center", maxLines: 2, fixedWidth: 100, padding: { x: 2 }, metrics: { ascent: 10, descent: 3, fontSize: 13 } },
+      { fontFamily: fam, fontSize: "16px", backgroundColor: "#202020", rtl: false, testString: "Wy", baselineX: 1.1, resolution: 2 }];
+    const parent = () => ({ updateText() { return this; } });
+    const bad = [];
+    for (const [i, c] of configs.entries()) {
+      for (const pass of [0, 1]) {
+        const a = new Phaser.GameObjects.TextStyle(parent(), {}), b = new Phaser.GameObjects.TextStyle(parent(), {});
+        a.setStyle(c, true, true);
+        rt.fp4OrigSetStyle.call(b, c, true, true);
+        const ja = JSON.stringify(a.toJSON()), jb = JSON.stringify(b.toJSON());
+        if (ja !== jb || a._font !== b._font) bad.push(i + "/" + pass + ": " + ja + " vs " + jb);
+      }
+    }
+    const ss2 = rt.fp4SetupStats();
+    report("phaser4: text styles set as Phaser's setStyle sets them", bad.length === 0 && ss2.metricsHits > ss1.metricsHits, bad.join(" | ") || "hits " + (ss2.metricsHits - ss1.metricsHits));
+  }
   await nextFrames(game, 3); // a still screen again for the probe
   await probe(game, "probe_verify_gl4.js", "__vf4", 8);
   done();
