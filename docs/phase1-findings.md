@@ -2246,3 +2246,16 @@ first creation of programs (Phaser's DeepCopy and createVAO on a getCurrentProgr
   tests/smoke) an edge pixel can still differ by one level (0-2 of ~4000 inked pixels).
 - Desktop, same message: 0.5 ms per character (fillText 0.07 ms; the texture upload, 0.29 ms, is
   now the largest part).
+
+### Wrong sprites on the starter screen and in the hatch summary again (log306, runtime 1.1.18, 2026-12-13)
+- Reported with log306 (1.1.17): the starter screen and the egg hatch summary's list show another
+  species' sprite after moving quickly, as in 1.1.5 (log258). log306's gamefix lines: "starter
+  sprite from the latest request only" not applied. The game of 2026-12 (Phaser 4) changed
+  `updateSprite`: `loadAssets` lost its last argument and the sprite's colours are now render node
+  data; the race itself is unchanged (no cancellation of an earlier load). The hatch summary's
+  `PokemonHatchInfoContainer.displayPokemon` has the same race (and plays the cry of each species
+  whose load finishes), which no rule covered.
+- 1.1.18: the starter rule matches the new code, and "hatch summary sprite from the latest request
+  only" gives displayPokemon the same ticket: a load that finishes after a later request returns
+  without playing the sprite (or the cry). Both apply to the live game (battle-scene-AE252szT);
+  tests/smoke runs both as published and rewritten, loads finishing in and out of order.

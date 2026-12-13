@@ -307,12 +307,21 @@ static const fix FIXES[] = {
     // species' variant colours, so moving on quickly can finish an earlier species after a later
     // one, and its sprite then replaces the right one (log258's screenshots: Magnemite's details
     // with Giratina's sprite; much likelier on the Vita's slower loads). Only the latest request
-    // plays now; without a race the same one plays as before.
+    // plays now; without a race the same one plays as before. (The game of 2026-12 dropped
+    // loadAssets' last argument: log306, the race back.) The egg hatch summary's displayPokemon
+    // does the same (and plays the species' cry with it).
     {"starter sprite from the latest request only",
-     "updateSprite(@1,@2,@3,@4,@5){@1.loadAssets(@2,@3,@4,@5,!0).then(()=>{this.pokemonSprite.play(",
+     "updateSprite(@1,@2,@3,@4,@5){@1.loadAssets(@2,@3,@4,@5).then(()=>{this.pokemonSprite.play(",
      "updateSprite(@1,@2,@3,@4,@5){let pkrT=this.__pkrSpriteTicket=(this.__pkrSpriteTicket|0)+1;"
-     "@1.loadAssets(@2,@3,@4,@5,!0).then(()=>{if(this.__pkrSpriteTicket!==pkrT)return;this.pokemonSprite.play(",
+     "@1.loadAssets(@2,@3,@4,@5).then(()=>{if(this.__pkrSpriteTicket!==pkrT)return;this.pokemonSprite.play(",
      NULL, "updateSprite", 0, "battle-scene"},
+    {"hatch summary sprite from the latest request only",
+     "displayPokemon(@1){let @2=@1.species,@3=@1.gender===1,@4=@1.formIndex,@5=@1.shiny,@6=@1.variant;"
+     "this.currentPokemonSprite.setVisible(!1),@2.loadAssets(@3,@4,@5,@6).then(()=>{",
+     "displayPokemon(@1){let pkrT=this.__pkrSpriteTicket=(this.__pkrSpriteTicket|0)+1,"
+     "@2=@1.species,@3=@1.gender===1,@4=@1.formIndex,@5=@1.shiny,@6=@1.variant;"
+     "this.currentPokemonSprite.setVisible(!1),@2.loadAssets(@3,@4,@5,@6).then(()=>{if(this.__pkrSpriteTicket!==pkrT)return;",
+     NULL, "currentPokemonSprite", 0, "battle-scene"},
     {"enemy move choice remembers what it asks again",
      "getNextMove(){let @1=this.getMoveQueue();",
      "getNextMove(){return globalThis.__pkrAIChoice(this,()=>this.__pkrNextMove())}__pkrNextMove(){let @1=this.getMoveQueue();",
