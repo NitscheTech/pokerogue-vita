@@ -6,6 +6,8 @@
 // uploads as a WebGL texture, so this is not on the per-frame hot path.
 
 #include <ctype.h>
+#include <limits.h>
+#include <stdint.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -13,6 +15,9 @@
 
 #include "host.h"
 #include "plutovg.h"
+// plutovg's rasterizer and blender, for the glyph cache (plutovg 1.3.3, pinned by scripts/fetch_deps.sh)
+#include "../third_party/plutovg/source/plutovg-private.h"
+#include "../third_party/plutovg/source/plutovg-utils.h"
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
@@ -805,6 +810,18 @@ static bool for_each_run(c2d *c, const char *s, size_t len, run_fn fn, void *clo
     return true;
 }
 
+// Whether the canvas's own face draws all of s (what for_each_run checks before splitting).
+static bool one_face(c2d *c, const char *s, size_t len) {
+    size_t i = 0;
+    while (i < len && (uint8_t)s[i] < 0x80) i++;
+    for (size_t j = i; j < len;) {
+        size_t k = j;
+        if (face_for(c, utf8_next(s, len, &k)) != c->face) return false;
+        j = k;
+    }
+    return true;
+}
+
 typedef struct {
     float x, y;
     bool stroke;
@@ -833,6 +850,159 @@ static void measure_run(c2d *c, plutovg_font_face_t *face, const char *s, size_t
     st->width += w;
 }
 
+// ---- Glyph cache (1.1.17). plutovg fills text as one path of every glyph's outline, rasterized
+// anew on each fillText; the game's pixel fonts at 96 px have many edges per glyph, so a line costs
+// ~25 us a glyph on the desktop (~2.5 ms for a full message line, twice with its shadow) and the
+// message window redraws its whole text for each character it types. Here a glyph is rasterized
+// once per face, size and sub-pixel position, its coverage spans are kept, and a line is the
+// glyphs' spans moved to their pixel positions and blended as plutovg blends a fill. Glyphs whose
+// inked columns don't overlap make the same spans as the whole line's outline (coverage is per
+// pixel, from the edges in it), with one exception: plutovg's own edges move by a rounding step
+// with where the text is (its points are floats), so a curved outline can differ by one level of
+// coverage on the odd edge pixel (tests/smoke: 2 of ~4000 inked pixels with a test font). A line
+// where two glyphs share a column, a transform other than a translation, a clip or a glyph from a
+// fallback face is drawn by plutovg as before. config: none; N.setGlyphCache(false) turns it off.
+typedef struct {
+    plutovg_font_face_t *face; // NULL: free slot
+    float size, fx, fy;
+    uint32_t cp;
+    int winding;
+    int n, x0, x1;   // spans; inked columns [x0, x1) from the glyph's pixel origin (none: n == 0)
+    float advance;
+    plutovg_span_t *spans; // y and x from the glyph's pixel origin
+} glyph_entry;
+#define GC_SLOTS 4096
+#define GC_MAX_BYTES (2u << 20)
+static glyph_entry gc_slots[GC_SLOTS];
+static int gc_used;
+static size_t gc_bytes;
+static unsigned gc_hits, gc_misses, gc_lines, gc_plain, gc_flushes;
+static bool gc_on = true;
+static plutovg_path_t *gc_path;
+static plutovg_span_buffer_t gc_raster, gc_line;
+
+static void gc_flush(void) {
+    for (int i = 0; i < GC_SLOTS; i++) {
+        free(gc_slots[i].spans);
+        gc_slots[i] = (glyph_entry){0};
+    }
+    gc_used = 0;
+    gc_bytes = 0;
+    gc_flushes++;
+}
+
+static uint32_t fbits(float f) {
+    uint32_t u;
+    memcpy(&u, &f, 4);
+    return u;
+}
+
+static glyph_entry *glyph_get(plutovg_font_face_t *face, float size, uint32_t cp, float fx, float fy, int winding) {
+    uint32_t h = (uint32_t)(uintptr_t)face * 2654435761u;
+    h = (h ^ fbits(size)) * 16777619u;
+    h = (h ^ cp) * 16777619u;
+    h = (h ^ fbits(fx)) * 16777619u;
+    h = (h ^ fbits(fy)) * 16777619u;
+    h = (h ^ (uint32_t)winding) * 16777619u;
+    for (uint32_t i = h & (GC_SLOTS - 1);; i = (i + 1) & (GC_SLOTS - 1)) {
+        glyph_entry *g = &gc_slots[i];
+        if (!g->face) break;
+        if (g->face == face && g->cp == cp && fbits(g->size) == fbits(size) && fbits(g->fx) == fbits(fx) &&
+            fbits(g->fy) == fbits(fy) && g->winding == winding) {
+            gc_hits++;
+            return g;
+        }
+    }
+    if (gc_used >= GC_SLOTS * 3 / 4 || gc_bytes > GC_MAX_BYTES) gc_flush();
+    if (!gc_path) {
+        gc_path = plutovg_path_create();
+        plutovg_span_buffer_init(&gc_raster);
+        plutovg_span_buffer_init(&gc_line);
+    }
+    plutovg_path_reset(gc_path);
+    // The same outline plutovg_canvas_add_text makes, at the glyph's sub-pixel offset from a pixel
+    // origin o: positive coordinates (plutovg's rasterizer gives slightly different edges around
+    // negative ones), and small (the outline's points are floats).
+    int o = 64 + (int)(2 * size);
+    float advance = plutovg_font_face_get_glyph_path(face, size, fx + o, fy + o, cp, gc_path);
+    plutovg_span_buffer_reset(&gc_raster);
+    if (gc_path->num_points > 0) {
+        plutovg_matrix_t id;
+        plutovg_matrix_init_identity(&id);
+        plutovg_rasterize(&gc_raster, gc_path, &id, NULL, NULL, (plutovg_fill_rule_t)winding);
+        for (int k = 0; k < gc_raster.spans.size; k++) gc_raster.spans.data[k].x -= o, gc_raster.spans.data[k].y -= o;
+    }
+    int n = gc_raster.spans.size;
+    plutovg_span_t *spans = NULL;
+    if (n) {
+        spans = malloc((size_t)n * sizeof *spans);
+        if (!spans) return NULL;
+        memcpy(spans, gc_raster.spans.data, (size_t)n * sizeof *spans);
+    }
+    uint32_t i = h & (GC_SLOTS - 1);
+    while (gc_slots[i].face) i = (i + 1) & (GC_SLOTS - 1);
+    glyph_entry *g = &gc_slots[i];
+    *g = (glyph_entry){face, size, fx, fy, cp, winding, n, INT_MAX, INT_MIN, advance, spans};
+    for (int k = 0; k < n; k++) {
+        if (spans[k].x < g->x0) g->x0 = spans[k].x;
+        if (spans[k].x + spans[k].len > g->x1) g->x1 = spans[k].x + spans[k].len;
+    }
+    gc_used++;
+    gc_bytes += (size_t)n * sizeof *spans + sizeof *g;
+    gc_misses++;
+    return g;
+}
+
+// fillText of s with the canvas's own face from the glyph cache; false: plutovg draws it (nothing
+// was drawn here).
+static bool fill_text_cached(c2d *c, const char *s, size_t len, float x, float y) {
+    plutovg_canvas_t *cv = c->canvas;
+    plutovg_state_t *st = cv->state;
+    const plutovg_matrix_t *m = &st->matrix;
+    if (!gc_on || st->clipping || m->a != 1 || m->b != 0 || m->c != 0 || m->d != 1 || !st->font_face ||
+        !(st->font_size > 0 && st->font_size < 4096))
+        return false;
+    // Device position = user position + the translation, as plutovg's rasterizer maps each point.
+    float dy = y + m->f, iyf = floorf(dy), fy = dy - iyf;
+    if (!(fabsf(iyf) < 1e6f)) return false;
+    int iy = (int)iyf, W = cv->surface->width, H = cv->surface->height;
+    plutovg_span_buffer_reset(&gc_line);
+    plutovg_text_iterator_t it;
+    plutovg_text_iterator_init(&it, s, (int)len, PLUTOVG_TEXT_ENCODING_UTF8);
+    float advance = 0;
+    int end = INT_MIN;
+    while (plutovg_text_iterator_has_next(&it)) {
+        uint32_t cp = plutovg_text_iterator_next(&it);
+        float dx = x + advance + m->e, ixf = floorf(dx), fx = dx - ixf;
+        if (!(fabsf(ixf) < 1e6f)) return false;
+        glyph_entry *g = glyph_get(st->font_face, st->font_size, cp, fx, fy, st->winding);
+        if (!g) return false;
+        if (g->n) {
+            int ix = (int)ixf;
+            if (ix + g->x0 < end) return false; // shares a column with an earlier glyph
+            end = ix + g->x1;
+            plutovg_array_ensure(gc_line.spans, g->n);
+            plutovg_span_t *out = gc_line.spans.data + gc_line.spans.size;
+            for (int k = 0; k < g->n; k++) {
+                const plutovg_span_t *sp = &g->spans[k];
+                int yy = iy + sp->y, a = ix + sp->x, b = a + sp->len;
+                if (yy < 0 || yy >= H) continue;
+                if (a < 0) a = 0;
+                if (b > W) b = W;
+                if (b <= a) continue;
+                *out++ = (plutovg_span_t){a, b - a, yy, sp->coverage};
+            }
+            gc_line.spans.size = (int)(out - gc_line.spans.data);
+        }
+        advance += g->advance;
+    }
+    gc_line.w = gc_line.h = -1;
+    plutovg_blend(cv, &gc_line);
+    plutovg_canvas_new_path(cv); // as plutovg_canvas_fill_text leaves it
+    gc_lines++;
+    return true;
+}
+
 static JSValue text_op(JSContext *ctx, JSValueConst this_val, JSValueConst *argv, bool stroke) {
     SELF;
     if (!c->face) return JS_UNDEFINED;
@@ -843,6 +1013,13 @@ static JSValue text_op(JSContext *ctx, JSValueConst this_val, JSValueConst *argv
     draw_run_state st = {F(1), F(2), stroke};
     if (stroke) use_stroke(c);
     else use_fill(c);
+    if (!stroke && c->canvas->state->font_face == c->face) {
+        if (one_face(c, s, len) && fill_text_cached(c, s, len, st.x, st.y)) {
+            JS_FreeCString(ctx, s);
+            return JS_UNDEFINED;
+        }
+        gc_plain++;
+    }
     if (for_each_run(c, s, len, draw_run, &st)) {
         plutovg_canvas_set_font(c->canvas, c->face, c->font_size);
     } else if (stroke) {
@@ -1009,10 +1186,19 @@ static JSValue canvas_proto;
 
 // canvasStats() -> diagnostics about canvas pixel releases
 static JSValue n_canvas_stats(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    char buf[256];
-    snprintf(buf, sizeof buf, "canvases %d, uploads %d, released %d, kept for: getImageData %d, drawImage into %d, putImageData %d, used as source %d",
-             n_canvas, n_uploads, n_released, n_keep_getimage, n_keep_draw, n_keep_put, n_keep_source);
+    char buf[512];
+    snprintf(buf, sizeof buf, "canvases %d, uploads %d, released %d, kept for: getImageData %d, drawImage into %d, putImageData %d, used as source %d"
+             " | glyph cache: %u lines, %u by plutovg, glyphs %u hits %u misses, %d kept (%u KB), %u flushes",
+             n_canvas, n_uploads, n_released, n_keep_getimage, n_keep_draw, n_keep_put, n_keep_source,
+             gc_lines, gc_plain, gc_hits, gc_misses, gc_used, (unsigned)(gc_bytes >> 10), gc_flushes);
     return JS_NewString(ctx, buf);
+}
+
+// setGlyphCache(bool): fillText from the glyph cache (default on; tests draw both ways)
+static JSValue n_set_glyph_cache(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    gc_on = JS_ToBool(ctx, argv[0]);
+    if (!gc_on) gc_flush();
+    return JS_UNDEFINED;
 }
 
 // setCanvasRelease(bool): free canvas pixels after GPU upload (default on)
@@ -1183,6 +1369,7 @@ void canvas_register(JSContext *ctx, JSValue native) {
     JS_SetPropertyStr(ctx, native, "createCanvas2D", JS_NewCFunction(ctx, n_create_canvas, "createCanvas2D", 2));
     JS_SetPropertyStr(ctx, native, "setCanvasRelease", JS_NewCFunction(ctx, n_set_canvas_release, "setCanvasRelease", 1));
     JS_SetPropertyStr(ctx, native, "canvasStats", JS_NewCFunction(ctx, n_canvas_stats, "canvasStats", 0));
+    JS_SetPropertyStr(ctx, native, "setGlyphCache", JS_NewCFunction(ctx, n_set_glyph_cache, "setGlyphCache", 1));
 }
 
 void canvas_memory(size_t *canvas_bytes, int *canvas_count, size_t *font_bytes) {

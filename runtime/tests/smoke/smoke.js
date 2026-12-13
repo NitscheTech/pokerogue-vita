@@ -762,6 +762,54 @@ async function run() {
     if (typeof m.width !== "number" || !(m.width >= 0)) return "width " + m.width;
   });
 
+  await check("canvas2d: text from the glyph cache has the pixels plutovg draws", async () => {
+    let bytes;
+    try { const r = await fetch("./test-font.ttf"); if (r.ok) bytes = await r.arrayBuffer(); } catch (e) { /* none */ }
+    if (!bytes || !bytes.byteLength) { console.log("[test] note: no test font here: glyph cache not compared"); return; }
+    await new FontFace("pkrtestfont", bytes).load();
+    const c = document.createElement("canvas");
+    c.width = 300; c.height = 120;
+    const ctx = c.getContext("2d");
+    const lines = () => N.canvasStats().match(/glyph cache: (\d+) lines/)[1] | 0;
+    const draw = () => {
+      ctx.clearRect(0, 0, 300, 120);
+      ctx.save();
+      ctx.font = "31px pkrtestfont";
+      ctx.fillStyle = "#f8f8f8";
+      ctx.shadowColor = "#6b5a73"; ctx.shadowOffsetX = 3; ctx.shadowOffsetY = 3;
+      ctx.fillText("Wild Pikachu used Thunder!", 2.25, 30); // shadow, fractional pen positions
+      ctx.shadowColor = "rgba(0,0,0,0)";
+      ctx.translate(-7.6, 0.4);
+      ctx.fillStyle = "rgba(40,200,90,0.6)";
+      ctx.fillText("AVAToffy fjord", 0, 64); // glyphs sharing columns: plutovg draws those
+      ctx.font = "13px pkrtestfont";
+      ctx.fillText("small text, partly off the canvas edge", 120.7, 118);
+      ctx.fillText("above the top", 10, 4);
+      ctx.restore();
+      return Array.from(ctx.getImageData(0, 0, 300, 120).data);
+    };
+    const before = lines();
+    const cached = draw(), cachedAgain = draw(), used = lines() - before;
+    N.setGlyphCache(false);
+    let plain;
+    try { plain = draw(); } finally { N.setGlyphCache(true); }
+    if (lines() - before !== used) return "cache used while off";
+    if (used < 4) return "glyph cache used for " + used + " lines of 10";
+    // The same pixels, but for a level of coverage on the odd edge pixel of a curve (src/canvas2d.c).
+    let ink = 0, off = 0, worst = 0, at = -1;
+    for (let p = 0; p < plain.length; p += 4) {
+      if (plain[p + 3]) ink++;
+      let d = 0;
+      for (let k = 0; k < 4; k++) d = Math.max(d, Math.abs(plain[p + k] - cached[p + k]), Math.abs(cachedAgain[p + k] - cached[p + k]));
+      if (d) off++;
+      if (d > worst) worst = d, at = p >> 2;
+    }
+    if (ink < 1000) return "little drawn: " + ink;
+    if (worst > 2 || off > ink / 200) return off + " of " + ink + " pixels differ, up to " + worst + " (pixel " + at + ")";
+    console.log("[test] note: glyph cache drew " + used + " of 10 lines; " + off + " of " + ink + " pixels differ by up to " + worst + "; " +
+      N.canvasStats().replace(/.*\| /, ""));
+  });
+
   // ------------------------------------------------------------ WebGL
   await check("webgl: shaders compile and link (with a Cg-reserved identifier)", () => {
     const c = document.createElement("canvas");

@@ -2221,3 +2221,28 @@ first creation of programs (Phaser's DeepCopy and createVAO on a getCurrentProgr
   audio cache, the second call from the cache, a load error rejected).
 - Also in log303, cosmetic: "Failed to play animation pkmn__746 / pkmn__755" in the egg summary
   (caught by the game); not reproduced on the desktop.
+
+### Slow text: a glyph cache for fillText (log303, runtime 1.1.17, 2026-12-13)
+- log303 (1.1.15): messages type slowly; frames of 0.25-0.4 s while a message types, the samples in
+  the message window's `setText` (the game's typewriter sets the text again for each character:
+  wrapping, measuring, drawing and uploading the whole message each time).
+- Desktop, the battle's message window, a 120-character message typed one character at a time
+  (game of 2026-12-13, Phaser 4.2.1): 3.1 ms per character, of which 2.7 ms in `fillText` (the
+  line and its shadow), 0.29 ms in the texture upload, 0.05 ms wrapping. plutovg fills text as one
+  path of all the glyphs' outlines, rasterized anew each time; the cost goes with the outlines'
+  edges, not their area (a 96-character line: 96 px 2.5 ms, 16 px 0.95 ms; with its shadow 4.8 ms),
+  and the game's pixel fonts at 96 px have many edges per glyph.
+- 1.1.17, src/canvas2d.c: a glyph cache. Each glyph is rasterized once per face, size, sub-pixel
+  position and fill rule; its coverage spans are kept (up to 2 MB, then all dropped), and a line is
+  the glyphs' spans moved to their pixel positions, clipped to the canvas and blended as plutovg
+  blends a fill. Used for fillText with the canvas's own face under a plain translation and no clip;
+  a line where two glyphs' inked columns overlap is drawn by plutovg (overlapping coverage would
+  combine differently).
+- Same pixels: in the game, the game's fonts (emerald, pkmnems at 96 and 48 px, with shadows, at
+  pen positions 0, 0.5 and 3.25, accented and symbol characters, overlapping pairs): identical with
+  the cache on and off. plutovg's rasterizer is not quite shift-invariant (its points are floats, and
+  edges near negative coordinates come out a level different), so glyphs are rasterized at a
+  positive origin of 64 + 2 x the font size; with a curved outline font (DejaVu Sans,
+  tests/smoke) an edge pixel can still differ by one level (0-2 of ~4000 inked pixels).
+- Desktop, same message: 0.5 ms per character (fillText 0.07 ms; the texture upload, 0.29 ms, is
+  now the largest part).

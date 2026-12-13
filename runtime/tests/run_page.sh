@@ -21,6 +21,9 @@ mkdir -p "$OUT/www" "$OUT/data"
 cp -r "tests/$NAME/." "$OUT/www/"
 cp scripts/probe_verify_*.js "$OUT/www/"
 [ -d third_party/test ] && cp -r third_party/test/. "$OUT/www/"
+# A font for the text drawing checks, where the system has one (the pkr-rt-linux image does).
+FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
+[ -f "$FONT" ] && cp "$FONT" "$OUT/www/test-font.ttf"
 # Offline mode from the page folder (no start screen, no network), no profiler.
 printf 'local=%s\nprofile=0\n' "$PWD/$OUT/www" > "$OUT/data/config.txt"
 LOG=$OUT/data/log.txt
