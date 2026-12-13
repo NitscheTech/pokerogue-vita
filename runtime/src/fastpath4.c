@@ -295,7 +295,7 @@ static JSValue js_p4_apply_uniforms(JSContext *ctx, JSValueConst this_val, int a
     X(height) X(getViewMatrix) X(willRoundVertices) X(safe) X(safeAuto) X(full) X(fullAuto) X(push) X(_alpha) X(vertices) X(vx) X(vy) X(u) X(v) X(tint) \
     X(BatchHandler) X(_text) X(getTextBounds) X(characters) X(glyph) X(code) X(i) X(w) X(h) X(dropShadowX) \
     X(dropShadowY) X(dropShadowColor) X(dropShadowAlpha) X(charColors) X(tintEffect) X(tintTL) X(tintTR) \
-    X(tintBL) X(tintBR)
+    X(tintBL) X(tintBR) X(_pkrTextDirty)
 
 enum {
 #define X(n) A_##n,
@@ -314,12 +314,13 @@ static JSAtom AT[A_COUNT];
 enum {
     F_runJS, F_setRenderOptions, F_batch, F_updateRenderOptions, F_batchTextures, F_texRun, F_trRun,
     F_runBegin, F_runEnd, F_willRender, F_willRound, F_getViewMatrix, F_addToRenderList, F_spriteRender,
-    F_imageRender, F_textRender, F_containerJS, F_renderStep, F_protoOk, F_nineJS, F_btJS, F_COUNT
+    F_imageRender, F_textRender, F_containerJS, F_renderStep, F_protoOk, F_nineJS, F_btJS, F_textLazy, F_textDraw,
+    F_COUNT
 };
 static const char *const f_names[F_COUNT] = {
     "runJS", "setRenderOptions", "batch", "updateRenderOptions", "batchTextures", "texRun", "trRun",
     "runBegin", "runEnd", "willRender", "willRound", "getViewMatrix", "addToRenderList", "spriteRender",
-    "imageRender", "textRender", "containerJS", "renderStep", "protoOk", "nineJS", "btJS",
+    "imageRender", "textRender", "containerJS", "renderStep", "protoOk", "nineJS", "btJS", "textLazy", "textDraw",
 };
 static JSValue FN[F_COUNT];
 static JSValue run_fn; // the native SubmitterQuad.run
@@ -1472,10 +1473,22 @@ static int child_fast(JSContext *ctx, JSValueConst child, JSValueConst dctx, JSV
     JSValue step = JS_GetPropertyUint32(ctx, steps, 0);
     JS_FreeValue(ctx, steps);
     if (JS_IsException(step)) return -1;
-    bool text = same_fn(step, FN[F_textRender]);
+    bool lazy = same_fn(step, FN[F_textLazy]);
+    bool text = lazy || same_fn(step, FN[F_textRender]);
     bool fast = text || same_fn(step, FN[F_spriteRender]) || same_fn(step, FN[F_imageRender]);
     JS_FreeValue(ctx, step);
     if (!fast) return 0;
+    if (lazy) { // js/fastpath4.js's texts: a change is drawn and uploaded when the text is rendered
+        JSValue d = JS_GetProperty(ctx, child, AT[A__pkrTextDirty]);
+        if (JS_IsException(d)) return -1;
+        bool dirty = JS_ToBool(ctx, d);
+        JS_FreeValue(ctx, d);
+        if (dirty) {
+            JSValue r = JS_Call(ctx, FN[F_textDraw], JS_UNDEFINED, 1, &child);
+            if (JS_IsException(r)) return -1;
+            JS_FreeValue(ctx, r);
+        }
+    }
     JSValue sub = role_node(ctx, child, AT[A_Submitter]);
     if (JS_IsException(sub)) return -1;
     JSValue run = JS_GetProperty(ctx, sub, AT[A_run]), sro = JS_GetProperty(ctx, sub, AT[A_setRenderOptions]);

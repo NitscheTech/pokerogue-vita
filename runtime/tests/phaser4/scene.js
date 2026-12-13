@@ -311,6 +311,76 @@ async function run() {
   scene.once.destroy();
   await nextFrames(game, 2);
   report("phaser4: stopped animations leave the update", playing.size === 0, String(playing.size));
+  // Texts drawn when rendered (js/fastpath4.js 6): a text changed as the game makes and types one
+  // (padding, shadow, spacing, then its text a character at a time, all in one frame) has Phaser's
+  // sizes when read, and its canvas Phaser's pixels once rendered: drawn once, loose and as a
+  // container's child (src/fastpath4.c). A destroyed text's texture goes to a new one with the same inputs.
+  {
+    let family = "sans-serif"; // (no font here: nothing drawn, sizes still compared)
+    try {
+      const r = await fetch("./test-font.ttf");
+      if (r.ok) { await new FontFace("pkrtestfont", await r.arrayBuffer()).load(); family = "pkrtestfont"; }
+    } catch (e) { /* none */ }
+    if (family !== "pkrtestfont") console.log("[test] note: no test font here: text pixels not compared");
+    const mk = () => scene.add.text(560, 300, "", { fontFamily: family, fontSize: "16px", color: "#ffffff", wordWrap: { width: 120 } });
+    const type = (t) => {
+      t.setPadding(2, 1).setShadow(1, 1, "#000000").setLineSpacing(3);
+      const msg = "a message typed one character at a time";
+      for (let i = 1; i <= msg.length; i++) t.setText(msg.slice(0, i));
+      return t;
+    };
+    const size = (t) => JSON.stringify([t.width, t.height, t.displayOriginX, t.displayOriginY, t.canvas.width, t.canvas.height, t.frame.width]);
+    const px = (t) => {
+      const d = t.context.getImageData(0, 0, t.canvas.width, t.canvas.height).data;
+      let h = 0x811c9dc5;
+      for (let i = 0; i < d.length; i++) h = Math.imul(h ^ d[i], 16777619);
+      return (h >>> 0).toString(16);
+    };
+    fp.set(false);
+    const own = type(mk());
+    fp.set(true);
+    const t0 = rt.textStats();
+    const loose = type(mk());
+    const t1 = rt.textStats();
+    const looseSize = size(loose);
+    const box = scene.add.container(700, 380);
+    const boxed = type(mk());
+    box.add(boxed);
+    await nextFrames(game, 2);
+    const t2 = rt.textStats();
+    report("phaser4: texts drawn once when rendered, with Phaser's sizes and pixels",
+      looseSize === size(own) && size(boxed) === size(own) && px(loose) === px(own) && px(boxed) === px(own) &&
+      t1.draws === t0.draws && t2.draws - t1.draws === 2 && t2.drawnInC - t1.drawnInC === 1 && t1.updates - t0.updates >= 40,
+      JSON.stringify({ size: size(own), loose: looseSize, px: [px(own), px(loose), px(boxed)], draws: t2.draws - t1.draws, inC: t2.drawnInC - t1.drawnInC, updates: t1.updates - t0.updates }));
+    loose.destroy();
+    const again = type(mk());
+    await nextFrames(game, 1);
+    const t3 = rt.textStats();
+    report("phaser4: a destroyed text's texture goes to a new one with the same inputs", t3.reused === t2.reused + 1 && size(again) === size(own),
+      JSON.stringify({ reused: t3.reused - t2.reused, size: size(again) }));
+    for (const t of [own, again, boxed, box]) t.destroy();
+    rt.textCache.clear(); // (the probe below compares frames: no texture left over from here)
+  }
+  // Animation removal listeners (js/fastpath4.js 7): one per sprite in a set; a removed animation
+  // stops the sprites playing it (AnimationState.globalRemove), and destroyed sprites leave the set.
+  {
+    const am = scene.anims, n0 = rt.fp4AnimStates(am);
+    const extra = Array.from({ length: 5 }, (_, i) => scene.add.sprite(20 + i * 10, 520, "atlas", "f0"));
+    const n1 = rt.fp4AnimStates(am);
+    am.create({ key: "tmp", frames: [{ key: "atlas", frame: "f1" }, { key: "atlas", frame: "f2" }], frameRate: 30, repeat: -1 });
+    extra[0].play("tmp");
+    extra[1].play("tmp");
+    extra[2].play("spin");
+    for (const sp of extra.slice(3)) sp.destroy();
+    const n2 = rt.fp4AnimStates(am);
+    am.remove("tmp");
+    const stopped = !extra[0].anims.isPlaying && !extra[1].anims.isPlaying && extra[2].anims.isPlaying;
+    for (const sp of extra.slice(0, 3)) sp.destroy();
+    const n3 = rt.fp4AnimStates(am);
+    report("phaser4: animation removal listeners kept in a set", n0 > 0 && n1 === n0 + 5 && n2 === n1 - 2 && n3 === n0 && stopped,
+      JSON.stringify({ n0, n1, n2, n3, stopped }));
+  }
+  await nextFrames(game, 3); // a still screen again for the probe
   await probe(game, "probe_verify_gl4.js", "__vf4", 8);
   done();
 }

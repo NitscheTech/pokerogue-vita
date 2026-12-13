@@ -14,6 +14,8 @@
 // 3. Batch flushes: the texture count and the program lookup remembered (1.1.13).
 // 4. The update list: only sprites with a playing animation visited (Phaser 3.90's fast path 3).
 // 5. Draws: WebGLRenderer.drawElements (GL state, program, VAO, texture units) in C (1.1.15).
+// 6. Texts: drawn and uploaded when rendered, not at each change (Phaser 3.90's fast path 4, 1.1.22).
+// 7. Animation removal listeners: a sprite's AnimationState in a set, not the manager's list (1.1.22).
 //
 // localStorage PKR_FASTPATH=0 turns all of them off (as for Phaser 3), PKR_FP4_<name>=0 one of them.
 (function (g) {
@@ -87,6 +89,201 @@
   const BaseCamP = P.Cameras.Scene2D.BaseCamera.prototype, GOP = GO.GameObject.prototype;
   const ContainerP = GO.Container.prototype;
   let renderOn = false;
+
+  // 6. Texts (Phaser 3.90's fast path 4, js/fastpath.js; Phaser 4's Text.updateText is the same
+  //    code): Phaser measures, wraps, draws and uploads a text's canvas on every change (setText,
+  //    setStyle, setPadding...). The game sets its message again for each character it types, and
+  //    a timer behind schedule catches up within one frame (Phaser's Clock calls it once per delay
+  //    passed), so after one slow frame the next draws and uploads the whole message several times
+  //    (log309, 1.1.21: frames of 0.2-0.45 s in setText while messages typed); its screens make
+  //    each text ~5 changes in a row (constructor, padding, shadow, line spacing, text). Here a
+  //    change only marks the text. It is measured (Phaser's updateText with the canvas's drawing
+  //    calls and the upload switched off, so sizes and wrapping are Phaser's) when its size is first
+  //    read, and drawn and uploaded once when it is rendered: by its render step here, or by
+  //    src/fastpath4.c for a container's child. A destroyed text's texture is kept for a new text
+  //    with the same inputs (the screens are built anew each time they open). Installed for good (a
+  //    text keeps the render step it was made with); while the fast paths are off a change draws
+  //    at once, as Phaser does. PKR_FP4_texts=0 in localStorage leaves Phaser's.
+  const TP = GO.Text && GO.Text.prototype, textRenderJS = TP && TP.renderWebGL;
+  let textsOn = false;
+  let textLazy = function notInstalled() {}, textDraw = function notInstalled() {};
+  const textStats = { updates: 0, measures: 0, draws: 0, reused: 0, same: 0, drawnInC: 0 };
+  rt.textStats = () => Object.assign({}, textStats);
+  let textsOff = false;
+  try { textsOff = g.localStorage.getItem("PKR_FASTPATH") === "0"; } catch (e) { /* keep */ }
+  const sizeKeys = ["width", "height", "_displayOriginX", "_displayOriginY"];
+  const sizeDescs = TP ? sizeKeys.map((k) => Object.getOwnPropertyDescriptor(TP, k)) : [];
+  if (TP && !textsOff && !Object.prototype.hasOwnProperty.call(TP, "_pkrLazy") &&
+      sizeDescs.every((d) => d && "value" in d && d.writable)) {
+    const before = groups.length;
+    offer("texts", [
+      [TP.updateText, "23ee3ef3|9a48bd90", "Text.updateText"], [TP.renderWebGL, "7f26556a", "TextWebGLRenderer"],
+      [TP.preDestroy, "2b4df048", "Text.preDestroy"],
+    ], []);
+    if (groups.length > before) {
+      groups.pop(); // nothing to switch: installed below for good, following the fast paths' switch
+      installTexts();
+    }
+  }
+  function installTexts() {
+    TP._pkrLazy = true;
+    const origUpdateText = TP.updateText, origTextRender = TP.renderWebGL, origPreDestroy = TP.preDestroy;
+    const IDENTITY = [1, 0, 0, 1, 0, 0];
+    const noop = () => undefined;
+    // Stand-in for a canvas's native object while a text is only measured: font, measuring and
+    // size calls go through; drawing and state calls do nothing. One shared prototype.
+    let stubProto = null;
+    const stubs = new WeakMap(); // native canvas object -> its measuring stand-in
+    function measureStub(real) {
+      if (!stubProto) {
+        stubProto = { measureOnly: true, getTransform: () => IDENTITY };
+        for (let p = Object.getPrototypeOf(real); p && p !== Object.prototype; p = Object.getPrototypeOf(p))
+          for (const k of Object.getOwnPropertyNames(p)) if (!(k in stubProto) && typeof real[k] === "function") stubProto[k] = noop;
+        for (const k of ["setFont", "measureText", "width", "height", "setFill", "setStroke", "resize"])
+          stubProto[k] = function () { return this.real[k].apply(this.real, arguments); };
+      }
+      const stub = Object.create(stubProto);
+      stub.real = real;
+      return stub;
+    }
+    // useTex: the GPU texture the text takes (a kept one, see textCache), else it keeps its own.
+    function measureNow(t, useTex) {
+      textStats.measures++;
+      t._pkrMeasureDirty = false;
+      // measured in another state than its texture shows: the next render draws (drawText's skip
+      // relies on the sizes of the last draw)
+      if (!useTex) t._pkrSig = null;
+      const ctx = t.context, real = ctx._n;
+      const tex = useTex || (t.frame && t.frame.source && t.frame.source.glTexture) || null;
+      const r = t.renderer;
+      let stub = stubs.get(real);
+      if (!stub) stubs.set(real, (stub = measureStub(real)));
+      ctx._n = stub;
+      // the upload at the end of updateText: the texture stays as it is
+      r.canvasToTexture = () => tex;
+      try { origUpdateText.call(t); } finally { ctx._n = real; delete r.canvasToTexture; }
+    }
+    // The size properties become accessors that measure first while a change is pending (width,
+    // height and the display origin, which updateText derives from them).
+    sizeKeys.forEach((k, i) => {
+      const store = "_pkr_" + k;
+      TP[store] = sizeDescs[i].value;
+      Object.defineProperty(TP, k, {
+        configurable: true, enumerable: true,
+        get() { if (this._pkrMeasureDirty) measureNow(this); return this[store]; },
+        set(v) { this[store] = v; },
+      });
+    });
+    // Kept textures: least recently kept go first past TEXT_CACHE_BYTES; none over TEXT_CACHE_ONE (the
+    // message window's lines, ~1 MB each, rarely repeat). Phaser's drawing is deterministic in a
+    // text's inputs (text, style, padding, spacing), so the same inputs give the same pixels.
+    const TEXT_CACHE_BYTES = 4 << 20, TEXT_CACHE_ONE = 256 << 10;
+    const textCache = new Map(); // signature -> [texture wrappers]
+    let textCacheBytes = 0;
+    const texBytes = (tex) => (tex.width | 0) * (tex.height | 0) * 4;
+    function textSignature(t) {
+      const s = t.style, p = t.padding, m = s && s.metrics;
+      if (typeof t._text !== "string" || !s || s.wordWrapCallback || typeof s.color !== "string" || typeof s.stroke !== "string" ||
+          typeof s.shadowColor !== "string" || (s.backgroundColor !== null && typeof s.backgroundColor !== "string") || !m || !p ||
+          !(t.splitRegExp instanceof RegExp)) return null;
+      return [t._text, s._font, s.color, s.stroke, s.strokeThickness, s.backgroundColor, s.shadowOffsetX, s.shadowOffsetY,
+        s.shadowColor, s.shadowBlur, s.shadowStroke, s.shadowFill, s.align, s.maxLines, s.fixedWidth, s.fixedHeight,
+        s.resolution, s.rtl, s.wordWrapWidth, s.wordWrapUseAdvanced, m.ascent, m.descent, m.fontSize, p.left, p.right, p.top,
+        p.bottom, t.lineSpacing, t.letterSpacing, t.autoRound, t.splitRegExp.source, rt.fontGeneration | 0].join("\u0001");
+    }
+    function textCacheTake(sig) {
+      const list = textCache.get(sig);
+      if (!list) return null;
+      const tex = list.pop();
+      if (!list.length) textCache.delete(sig);
+      textCacheBytes -= texBytes(tex);
+      return tex;
+    }
+    function textCachePut(sig, tex, renderer) {
+      const bytes = texBytes(tex);
+      if (!bytes || bytes > TEXT_CACHE_ONE) return false;
+      const list = textCache.get(sig);
+      if (list) { textCache.delete(sig); list.push(tex); textCache.set(sig, list); } else textCache.set(sig, [tex]);
+      textCacheBytes += bytes;
+      for (const [k, l] of textCache) {
+        if (textCacheBytes <= TEXT_CACHE_BYTES) break;
+        while (l.length && textCacheBytes > TEXT_CACHE_BYTES) {
+          const old = l.shift();
+          textCacheBytes -= texBytes(old);
+          renderer.deleteTexture(old);
+        }
+        if (!l.length) textCache.delete(k);
+      }
+      return true;
+    }
+    rt.textCache = {
+      stats: () => ({ entries: textCache.size, bytes: textCacheBytes }),
+      clear() {
+        const r = rt.renderer;
+        for (const l of textCache.values()) for (const tex of l) if (r) r.deleteTexture(tex);
+        textCache.clear();
+        textCacheBytes = 0;
+      },
+    };
+    // A pending change drawn: Phaser's updateText, or a kept texture, or nothing when the text was
+    // changed back to what its texture shows (the same inputs draw the same pixels at the same size).
+    function drawText(t) {
+      t._pkrTextDirty = false;
+      t._pkrMeasureDirty = false;
+      const src = t.frame && t.frame.source;
+      const sig = src && rt.textReuse !== false ? textSignature(t) : null;
+      if (sig && sig === t._pkrSig && src.glTexture && t.canvas && t.canvas.width && rt.textSkipSame !== false) {
+        textStats.same++;
+        return;
+      }
+      textStats.draws++;
+      // A text not drawn yet has Phaser's first texture (its blank canvas): a kept one replaces it.
+      if (sig && !t._pkrDrawn) {
+        const tex = textCacheTake(sig);
+        if (tex) {
+          const old = src.glTexture;
+          measureNow(t, tex);
+          if (old && old !== tex) t.renderer.deleteTexture(old);
+          t._pkrDrawn = true;
+          // the same inputs give the same size; anything else draws into it after all
+          if (t.canvas.width === tex.width && t.canvas.height === tex.height) { textStats.reused++; t._pkrSig = sig; return; }
+        }
+      }
+      origUpdateText.call(t);
+      t._pkrDrawn = true;
+      t._pkrSig = sig;
+    }
+    TP.updateText = function updateText() {
+      const ctx = this.context;
+      // (a text with input gets its hit area from updateText: measured at once)
+      if (!textsOn || !this.renderer || !this.renderer.gl || !ctx || !ctx._n) {
+        this._pkrMeasureDirty = false;
+        this._pkrTextDirty = false;
+        this._pkrSig = null;
+        this._pkrDrawn = true;
+        return origUpdateText.call(this);
+      }
+      textStats.updates++;
+      this._pkrTextDirty = true;
+      if (rt.lazyMeasure !== false && !this.input) this._pkrMeasureDirty = true;
+      else measureNow(this);
+      return this;
+    };
+    textLazy = TP.renderWebGL = function TextWebGLRenderer(renderer, src) {
+      if (src._pkrTextDirty) drawText(src);
+      return origTextRender.apply(this, arguments);
+    };
+    textDraw = (t) => { if (t._pkrTextDirty) textStats.drawnInC++, drawText(t); };
+    rt.fp4DrawText = (t) => { if (t._pkrTextDirty) drawText(t); }; // tests and probes
+    TP.preDestroy = function preDestroy() {
+      const src = this.frame && this.frame.source, tex = src && src.glTexture;
+      // _pkrSig: the inputs its texture was last drawn with
+      if (tex && this._pkrSig && this.renderer && rt.textReuse !== false && textCachePut(this._pkrSig, tex, this.renderer)) src.glTexture = null;
+      return origPreDestroy.call(this);
+    };
+    N.log("[fastpath4] texts: drawn when rendered");
+  }
+
   if (N.p4RenderSetup && RNs.TexturerImage && RNs.TransformerImage) {
     const corners = ["alphaTopLeft", "alphaTopRight", "alphaBottomLeft", "alphaBottomRight"];
     const getterOf = (o, k) => {
@@ -119,9 +316,9 @@
       batchTextures: BHQ.batchTextures, texRun: RNs.TexturerImage.prototype.run, trRun: RNs.TransformerImage.prototype.run,
       runBegin: RNP.onRunBegin, runEnd: RNP.onRunEnd, willRender: GOP.willRender, willRound: GOP.willRoundVertices,
       getViewMatrix: CamP.getViewMatrix, addToRenderList: BaseCamP.addToRenderList, spriteRender: GO.Sprite.prototype.renderWebGL,
-      imageRender: GO.Image.prototype.renderWebGL, textRender: GO.Text.prototype.renderWebGL, containerJS: ContainerP.renderWebGL,
+      imageRender: GO.Image.prototype.renderWebGL, textRender: textRenderJS, containerJS: ContainerP.renderWebGL,
       renderStep: C.RenderSteps.renderWebGLStep, protoOk, nineJS: GO.NineSlice.prototype.renderWebGL,
-      btJS: GO.BitmapText.prototype.renderWebGL,
+      btJS: GO.BitmapText.prototype.renderWebGL, textLazy, textDraw,
     };
     // (getTintAppendFloatAlpha has no property names to check: its result is checked instead.)
     const tintOk = W.Utils.getTintAppendFloatAlpha(0x123456, 0.5) === 0x7f123456;
@@ -299,6 +496,7 @@
   //    starts, so this group is installed for good (PKR_FASTPATH=0 or PKR_FP4_updates=0 at start
   //    leave Phaser's).
   const ASP = P.Animations && P.Animations.AnimationState && P.Animations.AnimationState.prototype;
+  const aspDestroyJS = ASP && ASP.destroy; // (group 7 checks Phaser's, before group 4 wraps it)
   const PQ = P.Structs.ProcessQueue && P.Structs.ProcessQueue.prototype, ULP = GO.UpdateList && GO.UpdateList.prototype;
   let fpOff = false;
   try { fpOff = g.localStorage.getItem("PKR_FASTPATH") === "0"; } catch (e) { /* keep */ }
@@ -429,6 +627,56 @@
     rt.fp4Playing = playing; // tests
   }
 
+  // 7. Animation removal listeners: each sprite's AnimationState adds itself to the scene's
+  //    AnimationManager as a REMOVE_ANIMATION listener when made and takes itself off when
+  //    destroyed. The listeners are one array (EventEmitter3), which off() copies without the one
+  //    taken off: with ~2000 sprites alive, destroying a screen's worth costs a copy of the whole
+  //    list each (log309, 1.1.21: the item bar, rebuilt after each item taken, 0.2-0.3 s per frame
+  //    in AnimationState.destroy's removeListener). Here those listeners are a set behind one
+  //    listener, which calls them in the order they were added, as the array did (the game itself
+  //    never listens to the event). Installed for good.
+  const AMP = P.Animations && P.Animations.AnimationManager && P.Animations.AnimationManager.prototype;
+  const AEV = P.Animations && P.Animations.Events;
+  if (ASP && AMP && AEV && AEV.REMOVE_ANIMATION && !fpOff && !Object.prototype.hasOwnProperty.call(AMP, "_pkrStates")) {
+    const before = groups.length;
+    offer("animListeners", [
+      [ASP.globalRemove, "220e60a9", "AnimationState.globalRemove"], [aspDestroyJS, "5f55fb5f", "AnimationState.destroy"],
+      [AMP.on, "811c9dc5", "EventEmitter.on"], [AMP.off, "1c63b2a5", "EventEmitter.off"],
+      [AMP.removeAllListeners, "2bbf80ee", "EventEmitter.removeAllListeners"],
+    ], []);
+    if (groups.length > before) {
+      groups.pop();
+      const EV = AEV.REMOVE_ANIMATION, globalRemove = ASP.globalRemove, AS = P.Animations.AnimationState;
+      const on0 = AMP.on, off0 = AMP.off, removeAll0 = AMP.removeAllListeners;
+      AMP._pkrStates = null;
+      // the one listener: the states as they were when the event was sent (as EventEmitter3 does)
+      const dispatch = function (key, anim) {
+        const list = Array.from(this._pkrStates);
+        for (let i = 0; i < list.length; i++) globalRemove.call(list[i], key, anim);
+      };
+      AMP.on = AMP.addListener = function on(event, fn, context) {
+        if (event === EV && fn === globalRemove && context instanceof AS) {
+          if (!this._pkrStates) { this._pkrStates = new Set(); on0.call(this, EV, dispatch, this); }
+          if (!this._pkrStates.has(context)) { this._pkrStates.add(context); return this; }
+        }
+        return on0.apply(this, arguments);
+      };
+      AMP.off = AMP.removeListener = function off(event, fn, context, once) {
+        const set = this._pkrStates;
+        if (set && event === EV && fn === globalRemove && !once) {
+          if (context) { if (set.delete(context)) return this; } else set.clear();
+        }
+        return off0.apply(this, arguments);
+      };
+      AMP.removeAllListeners = function removeAllListeners(event) {
+        if (this._pkrStates && (event === undefined || event === EV)) { this._pkrStates = null; }
+        return removeAll0.apply(this, arguments);
+      };
+      rt.fp4AnimStates = (m) => (m && m._pkrStates ? m._pkrStates.size : 0); // tests
+      N.log("[fastpath4] animation listeners: installed for good");
+    }
+  }
+
   // 5. Draws: WebGLRenderer.drawElements in C (src/fastpath4.c): the drawing context's state
   //    (WebGLGlobalWrapper.update, ~40 fields compared through ~30 small functions), the program
   //    (with group 1's bind), the VAO and the texture units, then the draw. ~26 us of JS per draw on
@@ -479,6 +727,7 @@
     // Installs (true) or removes (false) all of them; tests switch them per frame.
     set(v) {
       on = !!v;
+      textsOn = on;
       for (const gr of groups) for (const [o, k, orig, fast] of gr.swaps) o[k] = on ? fast : orig;
       if (renderOn) N.p4RenderEnable(on);
     },

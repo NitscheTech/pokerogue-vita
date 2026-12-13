@@ -2323,3 +2323,51 @@ first creation of programs (Phaser's DeepCopy and createVAO on a getCurrentProgr
   (texX + texWidth computed as Phaser does). The native submitter and renderers treat it as Phaser's.
 - tests/phaser4: the test's batch handler (super.batch, as the game's) goes through it, 13 calls a
   frame; GL calls identical to Phaser's. Live game, a battle: 224 calls a second.
+
+### Item screen stalls: texts drawn at each change, animation listeners in one array (log309, runtime 1.1.22, 2026-12-13)
+- log309 (1.1.21, console, waves 61-63, factory, 6 Pokémon and 25 items, 5 min): battle JS p50
+  33 ms (log306, 1.1.17: ~51 ms); per wave 36, 30, 28 ms. Reported: after a choice on the item
+  screen the game stutters for a while. The slow frames there:
+  - the item bar rebuilt after each item taken (`updateModifiers`: every icon destroyed and made
+    again): 0.2-0.3 s per frame, of which up to 90 ms in `AnimationState.destroy`'s
+    `removeListener`; a reroll's frame took 1.6 s with the same samples.
+  - messages typing: frames of 0.2-0.45 s in the message window's `setText` (wrapping, measuring,
+    drawing and uploading the whole message), mostly native time (few samples).
+  - screens opening (`doSetMode`: party, summary): 0.26-0.57 s, most of it in the texts' creation
+    (`addTextObject`: Text, TextStyle, updateText).
+  - also the enemy's move choice (`getNextMove`, game code: 0.26-0.36 s) and loads; not changed.
+- Causes:
+  - Each sprite's AnimationState adds itself to the AnimationManager as a REMOVE_ANIMATION listener
+    and takes itself off when destroyed. EventEmitter3 keeps the listeners in one array and `off()`
+    copies it without the one removed, so each destroy costs O(sprites alive). Desktop, early game:
+    370 listeners, 75 removals 3.8 ms; the console has many more sprites and runs ~10x slower.
+  - Phaser's Text redraws and uploads its canvas at every change, and the game's typewriter sets
+    the message again for each character. Phaser's Clock calls a timer that fell behind once per
+    delay passed within one frame (the text delay is 20 ms divided by the game speed), so after a
+    slow frame the next one draws the whole message several times. Phaser 3.90's lazy text (js/fastpath.js 4)
+    had been switched off with the move to Phaser 4.
+- 1.1.22, js/fastpath4.js:
+  - 6, texts: Phaser 3.90's lazy text ported. A change only marks the text. It is measured
+    (Phaser's updateText with the canvas's drawing calls and the upload switched off) when its size
+    is first read, or at once if it has input. It is drawn and uploaded once when rendered: by its
+    render step, or by src/fastpath4.c for a container's child (child_fast calls back when the step
+    is the lazy one and the text is marked). A destroyed text's texture is kept (4 MB, none over
+    256 KB) for a new text with the same inputs, replacing the new text's first, blank texture.
+    Installed for good, since a text keeps the render step it was made with. While the fast paths
+    are off a change draws at once. The upload binds through Phaser's texture units
+    (`glTextureUnits.bind(tex, 0)`), so a mid-render upload leaves Phaser's state right for the next draw.
+  - 7, animation listeners: AnimationState's REMOVE_ANIMATION listeners are a set behind one
+    listener, which calls them in the order they were added, on a copy taken when the event is sent
+    (as EventEmitter3 does). The game never listens to the event itself.
+  - Both are checked by the functions' shapes (Text.updateText as the game's bundle and the test's
+    Phaser build have it); PKR_FP4_texts=0 or PKR_FP4_animListeners=0 in localStorage leaves Phaser's.
+- tests/phaser4: a text made and typed as the game does (padding, shadow, spacing, then 40
+  characters in one frame), loose and in a container, has Phaser's sizes when read and Phaser's
+  pixels once rendered (DejaVu Sans), drawn once each (the boxed one by the native container); a
+  destroyed text's texture goes to a new one with the same inputs. Sprites made and destroyed
+  leave the set, and a removed animation stops the sprites playing it. GL calls still identical
+  with the fast paths on and off. All pages pass.
+- Desktop, live game (2026-12-13, Phaser 4.2.1), the battle's message window, 40 characters in one
+  frame: 6.5 ms before, 0.2 ms after (plus one draw when rendered). 40 texts made as a screen
+  makes them, each drawn once: 24.3 ms before, 14.1 ms after (all 40 reused when made again).
+  75 sprites destroyed with 370 alive: 1.0 ms; the 75 removals from an array of 445 alone: 3.8 ms.
