@@ -2084,3 +2084,54 @@ classes Phaser 4 no longer has and stay off on it.
   `sceneUpdate` is now 8% of the JS), the event emitter, tweens, text styles). Each needs Phaser
   4's code checked before it is turned back on. Also the per-batch overhead
   (finalizeTextureCount / getAdditionsByTag / getKey).
+
+### Phaser 4 on the console with 1.1.12 (log290); shader rewrites and flush caches back (runtime 1.1.13, 2026-12-13)
+log290 (1.1.12, battles): JS p50 ~47 ms per frame (log287 without the fast paths: ~83-95), GPU
+49-57 ms per frame, 15-25 draw calls, 11-16 fps. The Phaser 3 era (log267): JS p50 ~15 ms, GPU
+~9-10 ms, 8-9 calls. The owner: "I can feel improvement, not close to phaser3 yet". 8 gamefix rules
+don't apply under Phaser 4 (expected: they match Phaser 3 code).
+- GPU: the shader speed rewrites and variants (`rewriteShader`, gl.c's copies) had been off for
+  Phaser 4 since 1.1.8. The breakage blamed on them then was the texture array fixed in 1.1.9.
+  PokeRogue's Phaser 4 shaders (commit 2a0dcdb0, `src/render-nodes/glsl`) are close to the Phaser 3
+  ones: the sprite shader is the same apart from the tint mode and v direction, and the field
+  shader is Phaser's STANDARD_SINGLE with PokeRogue's addition, which names its colour `fragColor`
+  and tests terrain as `outTexCoord.y < terrainColorRatio`. 1.1.13 runs the rewrites after
+  `fixPhaser4` with patterns that match both versions:
+  - the sprite shader: colour loops, tera, day/night (split and per draw), shadow tests and its
+    variants, as on Phaser 3;
+  - the field shader: day/night (per draw), terrain, its variants, and transparent texels end at
+    once (Phaser 4's tint returns `vec4(rgb * a, a)`, so a transparent texel is `vec4(0)` whatever
+    the tint mode);
+  - Phaser's own shader: the texture pick reads every unit, then chooses (rounded `outTexDatum`,
+    `vec4(0)` for none, as before).
+  The Phaser 3 tint-effect rewrite matched a comment in the Phaser 4 sprite shader and would have
+  declared a float from a vec4; it now needs Phaser 3's `varying float outTintEffect`.
+  `tests/shaders4` checks it: Phaser 4.2.1 composes the shaders as the game does, every tint mode is
+  drawn, and pixels match byte for byte (copies within 1/255), 25 checks. Deliberately broken
+  rewrites fail 9. On the desktop live game the variants build (field 3, sprite 16) and battles look
+  as with `shaderfix=0`. Expected on the console, from the Phaser 3 benchmark (log52/log61): the
+  field quad ~19 -> ~11 ms and a Pokémon ~24 -> ~12 ms per full screen.
+- JS: desktop battle profile with 1.1.12. Phaser's batch flush (`setCurrentBatchNode` ->
+  `BatchHandlerQuad.run`) was 45% of the samples on the stack, most of it in finalizeTextureCount
+  (filter over the shader additions, a new GetTexture addition built from strings, findIndex) and
+  getCurrentProgramSuite (a key string of all the additions' names). js/fastpath4.js 3 remembers
+  both. ProgramManager's configuration methods are wrapped to count changes; Phaser changes a
+  configuration only through them and the additions' `disable` flags, which are compared. Timed on
+  the desktop in the live game: 10.6-11.1 µs per flush in Phaser's code, 1.9 µs for an unchanged
+  count and 2.5 µs for alternating counts (1, 2, 1, 3). A first version compared every addition on
+  each call and saved only ~2.4x; the profiler counts JS operations, which overweights such loops
+  compared with native work (string building, filter).
+- JS: UpdateList.sceneUpdate (8.7% of the desktop battle's samples) visits only sprites with a
+  playing animation, plus ProcessQueue's set-based membership: Phaser 3's fast path 3, ported.
+  Phaser 4's UpdateList, ProcessQueue, Sprite.preUpdate and AnimationState are the same as 3.90's.
+  It is installed for good, since scenes register sceneUpdate when they start. tests/phaser4 now
+  has animations (looping, in a container, one that finishes, one added later), a second texture
+  (batches with one and with two units), and checks the caches are used. The GL-call probe catches
+  a wrong texture count or a wrongly reused program.
+- Seen while testing: the autoplay bot's new-game flow can leave the save-slot window visible over
+  the battle (`SaveSlotSelectUiHandler`'s container visible while the UI mode is MESSAGE). This is
+  game state, the same with `shaderfix=0`. Desktop screenshots hide it by hand.
+- To measure on the console: battle JS and GPU per frame against log290, and the `[shaderfix]` and
+  `[gl] shader variant` lines. `gpuprofile=1` gives per-shader GPU time, to see what the remaining
+  GPU time is (Phaser 4's tint has 8 modes where Phaser 3 had 3, and masked UI objects draw through
+  full-size render targets).

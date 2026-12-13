@@ -10,6 +10,9 @@
 //    draw sets each of its shader's uniforms again (PokeRogue's sprite shaders have ~20, palettes of
 //    up to 32 colours among them), and Phaser compares them value by value in JS: 15% of a battle
 //    frame's JS on the Vita (runtime 1.1.10, log287). ProgramManager.applyUniforms with it.
+// 2. Images, sprites, texts, containers and nine-slices in C (see below).
+// 3. Batch flushes: the texture count and the program lookup remembered (1.1.13).
+// 4. The update list: only sprites with a playing animation visited (Phaser 3.90's fast path 3).
 //
 // localStorage PKR_FASTPATH=0 turns all of them off (as for Phaser 3), PKR_FP4_<name>=0 one of them.
 (function (g) {
@@ -148,6 +151,246 @@
       GO.NineSlice.prototype.renderWebGL = n.nineSlice;
       renderOn = true;
     }
+  }
+
+  // 3. Batch flushes: before each draw BatchHandlerQuad.run sets the shader's texture count
+  //    (finalizeTextureCount: two searches of the shader additions with filter, two new additions
+  //    built from strings, two replacements found with findIndex), and ProgramManager.getCurrentProgramSuite
+  //    builds the program's key, a string of all the additions' names, to look the program up:
+  //    ~10 us per flush on the desktop, 15-25 flushes in a battle frame. Phaser changes a program
+  //    manager's configuration only through its methods (and the additions' disable flags), so these
+  //    count the changes: finalizeTextureCount, with nothing else changed, leaves the same count as
+  //    it is and gives another count the additions Phaser made for it before (unchanged: same name,
+  //    not disabled), as Phaser's would put equal ones there; getCurrentProgramSuite remembers the
+  //    programs of the last few configurations, by change count and disable flags. Anything else
+  //    runs Phaser's code.
+  const SPF = W.ShaderProgramFactory && W.ShaderProgramFactory.prototype, Makers = W.ShaderAdditionMakers || {};
+  const PM_CHANGES = ["addAddition", "removeAddition", "replaceAddition", "addFeature", "removeFeature", "clearFeatures",
+    "setBaseShader", "resetCurrentConfig"];
+  if (SPF && PM_CHANGES.every((m) => typeof PMP[m] === "function")) {
+    const ftcJS = BHQ.finalizeTextureCount, suiteJS = PMP.getCurrentProgramSuite, byTag = PMP.getAdditionsByTag;
+    const replace = PMP.replaceAddition, getKey = SPF.getKey;
+    let ver = 0; // change counts, unique across program managers
+    const tagAt = (adds, tag) => {
+      for (let i = 0; i < adds.length; i++) if (adds[i].tags && adds[i].tags.includes(tag)) return i;
+      return -1;
+    };
+    // replaceAddition(name) replaces the first addition with that name: adds[i]'s, as Phaser means.
+    const firstNamed = (adds, i) => {
+      if (i < 0) return true;
+      for (let k = 0; k < i; k++) if (adds[k].name === adds[i].name) return false;
+      return true;
+    };
+    const usable = (a, name) => a === undefined || (!a.disable && a.name === name);
+    let ftcSkips = 0, suiteSkips = 0;
+    const finalizeTextureCount = function finalizeTextureCount(count) {
+      const pm = this.programManager, cfg = pm.currentConfig, c = this._pkrTexCount;
+      const n = this.renderOptions.lighting ? 1 : count;
+      if (c && c.cfg === cfg && c.adds === cfg.additions && pm._pkrVer === c.ver && pm.getAdditionsByTag === byTag && pm.replaceAddition === countedReplace) {
+        const adds = c.adds;
+        if (c.n === n && !(c.i >= 0 && adds[c.i].disable) && !(c.j >= 0 && adds[c.j].disable)) { ftcSkips++; return; }
+        const m = c.made.get(n);
+        if (m && usable(m.tex, "GetTexture" + n) && usable(m.cnt, n + "TexCount")) {
+          if (c.i >= 0) adds[c.i] = m.tex;
+          if (c.j >= 0) adds[c.j] = m.cnt;
+          pm._pkrVer = c.ver = m.ver;
+          c.n = n;
+          ftcSkips++;
+          return;
+        }
+      }
+      ftcJS.call(this, count);
+      const adds = cfg.additions, i = tagAt(adds, "TEXTURE"), j = tagAt(adds, "TexCount");
+      if (pm.currentConfig !== cfg || !firstNamed(adds, i) || !firstNamed(adds, j)) { this._pkrTexCount = null; return; }
+      if (pm._pkrVer === undefined) pm._pkrVer = ++ver;
+      // The additions made for other counts stay usable while the rest is the same.
+      let keep = !!c && c.cfg === cfg && c.adds === adds && c.i === i && c.j === j && c.snap.length === adds.length;
+      for (let k = 0; keep && k < adds.length; k++) keep = k === i || k === j || adds[k] === c.snap[k];
+      const made = keep ? c.made : new Map();
+      made.set(n, { tex: adds[i], cnt: adds[j], ver: pm._pkrVer });
+      this._pkrTexCount = { cfg, adds, snap: adds.slice(), i, j, n, made, ver: pm._pkrVer };
+    };
+    const getCurrentProgramSuite = function getCurrentProgramSuite() {
+      const cfg = this.currentConfig, keys = this._pkrSuiteKeys, factory = this.renderer.shaderProgramFactory;
+      if (keys && this._pkrVer !== undefined && factory.getKey === getKey) {
+        for (let i = 0; i < keys.length; i++) {
+          const k = keys[i];
+          if (k.ver !== this._pkrVer || k.cfg !== cfg) continue;
+          const a = k.a, on = k.on;
+          let same = true;
+          for (let x = 0; same && x < a.length; x++) same = !a[x].disable === on[x];
+          const suite = same && this.programs[k.key];
+          if (suite) { suiteSkips++; return suite; }
+        }
+      }
+      const suite = suiteJS.call(this);
+      if (suite && factory.getKey === getKey) {
+        if (this._pkrVer === undefined) this._pkrVer = ++ver;
+        // (getKey sorts the features in place, as Phaser's call just did: no change)
+        const key = getKey.call(factory, cfg.base, cfg.additions, cfg.features), adds = cfg.additions;
+        if (this.programs[key] === suite) {
+          const list = this._pkrSuiteKeys || (this._pkrSuiteKeys = []);
+          list.unshift({ ver: this._pkrVer, cfg, key, a: adds.slice(), on: adds.map((a) => !a.disable) });
+          if (list.length > 8) list.length = 8;
+        }
+      }
+      return suite;
+    };
+    // The change counts: Phaser's methods, counting (installed for good when this group is).
+    const counted = PM_CHANGES.map((m) => {
+      const f = PMP[m];
+      return [PMP, m, function () { this._pkrVer = ++ver; return f.apply(this, arguments); }];
+    });
+    const countedReplace = counted[PM_CHANGES.indexOf("replaceAddition")][2];
+    offer("batches", [
+      [ftcJS, "17540dfc", "BatchHandlerQuad.finalizeTextureCount"], [suiteJS, "d4ba8aa8", "ProgramManager.getCurrentProgramSuite"],
+      [byTag, "191f63b6", "ProgramManager.getAdditionsByTag"], [replace, "25a87b1b", "ProgramManager.replaceAddition"],
+      [getKey, "a483a649", "ShaderProgramFactory.getKey"], [Makers.MakeGetTexture, "539b29cf", "MakeGetTexture"],
+      [Makers.MakeDefineTexCount, "811c9dc5", "MakeDefineTexCount"],
+    ], [[BHQ, "finalizeTextureCount", finalizeTextureCount], [PMP, "getCurrentProgramSuite", getCurrentProgramSuite]]);
+    if (groups.length && groups[groups.length - 1].name === "batches") for (const [o, m, f] of counted) o[m] = f;
+    rt.fp4BatchStats = () => ({ ftcSkips, suiteSkips });
+  }
+
+  // 4. The update list (Phaser 3.90's fast path 3, js/fastpath.js; Phaser 4's code is the same):
+  //    UpdateList.sceneUpdate calls preUpdate on every object in a scene's update list each frame;
+  //    for a Sprite that is anims.update(), which returns at once unless an animation is playing. The
+  //    battle's list has ~440 sprites and few animate: sceneUpdate was ~9% of a battle frame's JS
+  //    (1.1.12, desktop). Writes to AnimationState.isPlaying keep a set of the playing ones, and each
+  //    frame visits those sprites plus the list's other objects (in list order, cached until the
+  //    list changes). Animations update in no particular order between sprites. ProcessQueue's
+  //    membership tests use sets instead of indexOf. Phaser registers sceneUpdate when each scene
+  //    starts, so this group is installed for good (PKR_FASTPATH=0 or PKR_FP4_updates=0 at start
+  //    leave Phaser's).
+  const ASP = P.Animations && P.Animations.AnimationState && P.Animations.AnimationState.prototype;
+  const PQ = P.Structs.ProcessQueue && P.Structs.ProcessQueue.prototype, ULP = GO.UpdateList && GO.UpdateList.prototype;
+  let fpOff = false;
+  try { fpOff = g.localStorage.getItem("PKR_FASTPATH") === "0"; } catch (e) { /* keep */ }
+  if (ASP && PQ && ULP && !fpOff && !Object.getOwnPropertyDescriptor(ASP, "isPlaying")) {
+    const before = groups.length;
+    offer("updates", [
+      [ULP.sceneUpdate, "65c590ce", "UpdateList.sceneUpdate"], [GO.Sprite.prototype.preUpdate, "2550e058", "Sprite.preUpdate"],
+      [ASP.update, "dfb7a30c", "AnimationState.update"], [ASP.destroy, "5f55fb5f", "AnimationState.destroy"],
+      [PQ.update, "c7afd75b", "ProcessQueue.update"], [PQ.add, "b3d33126", "ProcessQueue.add"], [PQ.remove, "5587fb5f", "ProcessQueue.remove"],
+      [PQ.isPending, "ab6a6033", "ProcessQueue.isPending"], [PQ.isActive, "813e81ab", "ProcessQueue.isActive"],
+      [PQ.isDestroying, "c45afba3", "ProcessQueue.isDestroying"],
+    ], []);
+    if (groups.length > before) {
+      groups.pop(); // nothing to switch: installed below for good
+      installUpdates();
+      N.log("[fastpath4] updates: installed for good");
+    }
+  }
+  function installUpdates() {
+    const playing = new Set();
+    Object.defineProperty(ASP, "isPlaying", {
+      configurable: true,
+      get() { return this._pkrPlaying === true; },
+      set(v) {
+        v = !!v;
+        if (v === (this._pkrPlaying === true)) return;
+        this._pkrPlaying = v;
+        if (v) playing.add(this); else playing.delete(this);
+      },
+    });
+    const animDestroy = ASP.destroy;
+    ASP.destroy = function () { playing.delete(this); return animDestroy.apply(this, arguments); };
+    const PQ_ADD = P.Structs.Events.PROCESS_QUEUE_ADD, PQ_REMOVE = P.Structs.Events.PROCESS_QUEUE_REMOVE;
+    const spritePreUpdate = GO.Sprite.prototype.preUpdate;
+    // The queues' arrays as sets, followed incrementally; a size mismatch (an array changed
+    // directly) rebuilds them.
+    const pendingSet = (q) => {
+      if (!q._pkrPending || q._pkrPendingArr !== q._pending || q._pkrPending.size !== q._pending.length) {
+        q._pkrPending = new Set(q._pending);
+        q._pkrPendingArr = q._pending;
+      }
+      return q._pkrPending;
+    };
+    const activeSet = (q) => {
+      if (!q._pkrActive || q._pkrActiveArr !== q._active || q._pkrActive.size !== q._active.length) {
+        q._pkrActive = new Set(q._active);
+        q._pkrActiveArr = q._active;
+      }
+      return q._pkrActive;
+    };
+    // sceneUpdate's split of a list into sprites (members) and everything else (others, in order).
+    const rebuildSplit = (q) => {
+      const list = q._active, others = [], members = new Set();
+      for (let i = 0; i < list.length; i++) {
+        const go = list[i];
+        if (go.preUpdate === spritePreUpdate) members.add(go); else others.push(go);
+      }
+      q._pkrList = list, q._pkrOthers = others, q._pkrMembers = members;
+    };
+    // ProcessQueue.update with the same effects (removals first, then additions, same events).
+    PQ.update = function () {
+      if (this._toProcess === 0) return this._active;
+      const active = this._active, aset = activeSet(this);
+      const split = this._pkrMembers && this._pkrList === active ? this : null;
+      const d = this._destroy;
+      for (let i = 0; i < d.length; i++) {
+        const item = d[i];
+        if (!aset.has(item)) continue;
+        active.splice(active.indexOf(item), 1);
+        aset.delete(item);
+        if (split && !split._pkrMembers.delete(item)) {
+          const k = split._pkrOthers.indexOf(item);
+          if (k !== -1) split._pkrOthers.splice(k, 1);
+        }
+        this.emit(PQ_REMOVE, item);
+      }
+      d.length = 0;
+      const p = this._pending;
+      for (let i = 0; i < p.length; i++) {
+        const item = p[i];
+        if (this.checkQueue && aset.has(item)) continue;
+        active.push(item);
+        aset.add(item);
+        if (split) { if (item.preUpdate === spritePreUpdate) split._pkrMembers.add(item); else split._pkrOthers.push(item); }
+        this.emit(PQ_ADD, item);
+      }
+      p.length = 0;
+      if (this._pkrPending) this._pkrPending.clear();
+      this._toProcess = 0;
+      return active;
+    };
+    PQ.isPending = function (item) { return this._toProcess > 0 && pendingSet(this).has(item); };
+    PQ.isActive = function (item) { return activeSet(this).has(item); };
+    PQ.add = function (item) {
+      if ((this.checkQueue && this.isActive(item) && !this.isDestroying(item)) || this.isPending(item)) return item;
+      this._pending.push(item);
+      pendingSet(this).add(item);
+      this._toProcess++;
+      return item;
+    };
+    PQ.remove = function (item) {
+      if (this.isPending(item)) {
+        const t = this._pending, i = t.lastIndexOf(item);
+        if (i !== -1) t.splice(i, 1);
+        pendingSet(this).delete(item);
+      } else if (this.isActive(item)) {
+        this._destroy.push(item);
+        this._toProcess++;
+      }
+      return item;
+    };
+    ULP.sceneUpdate = function sceneUpdate(time, delta) {
+      const list = this._active;
+      if (list !== this._pkrList || !this._pkrMembers || this._pkrMembers.size + this._pkrOthers.length !== list.length) rebuildSplit(this);
+      const others = this._pkrOthers;
+      for (let i = 0, n = others.length; i < n; i++) {
+        const go = others[i];
+        if (go.active) go.preUpdate.call(go, time, delta);
+      }
+      if (playing.size === 0) return;
+      const members = this._pkrMembers, states = Array.from(playing);
+      for (let i = 0; i < states.length; i++) {
+        const a = states[i], go = a.parent;
+        if (!a.isPlaying || !go || !go.active || !members.has(go)) continue;
+        a.update(time, delta);
+      }
+    };
+    rt.fp4Playing = playing; // tests
   }
 
   let on = false;

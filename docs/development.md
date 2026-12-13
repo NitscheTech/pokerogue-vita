@@ -260,7 +260,11 @@ without a copy.
   what each shader got (`[shaderfix]`).
   `tests/shaders` renders each rewritten shader against the original (PokeRogue's sprite and field
   shaders of a pinned commit, Phaser's multi-texture shader) with the settings the game uses and
-  compares every byte. `shaderfix=0` in config.txt keeps the originals, to compare on the console.
+  compares every byte. `tests/shaders4` does the same for Phaser 4 (the game since 2026-12; runtime
+  1.1.13): Phaser 4.2.1 composes PokeRogue's Phaser 4 shaders (`src/render-nodes/glsl` of a pinned
+  commit) and its own 4-unit shader as the game does, and every tint mode is drawn. Under Phaser 4
+  the rewrites run after `fixPhaser4`'s corrections, which are always on.
+  `shaderfix=0` in config.txt keeps the originals, to compare on the console.
 - Shader variants (`gl.c`, 0.65): the Vita's shader compiler runs all of a shader's code for every
   pixel, effects a setting switches off included. `js/webgl.js` marks such effects in PokeRogue's
   shaders (`/*pkr+terrain*/ ... /*pkr-terrain*/`: terrain, day/night, tera, the two palette loops,

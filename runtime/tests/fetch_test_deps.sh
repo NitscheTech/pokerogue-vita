@@ -48,6 +48,7 @@ fi
 
 # PokeRogue's shaders: the same pinned copies the dev build's benchmark uses.
 scripts/fetch_pokerogue_shaders.sh
-mkdir -p third_party/test/pokerogue
-cp third_party/pokerogue/* third_party/test/pokerogue/
+mkdir -p third_party/test/pokerogue/v4
+cp third_party/pokerogue/*.* third_party/test/pokerogue/
+cp third_party/pokerogue/v4/* third_party/test/pokerogue/v4/
 ls -la third_party/test third_party/test/pokerogue

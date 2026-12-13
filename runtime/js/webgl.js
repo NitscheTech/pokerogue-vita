@@ -23,12 +23,9 @@
     src = splitSamplerArrays(src, arrays);
     if (shader) shader.pkrSamplerArrays = arrays;
     if (g.__shaderHook) src = g.__shaderHook(src); // set by a debug script (see bootstrap.js)
-    // Phaser 4 (the game since 2026-12) names its shaders NAME__PARTS__FRAGMENT/VERTEX. The rewrites
-    // below were derived from Phaser 3's shaders, and with gl.c's per-draw copies they broke Phaser
-    // 4's drawing (the field background cut off, black boxes behind transparent images and text):
-    // Phaser 4's shaders stay as they are until rewrites are worked out for them.
-    // PokeRogue's own sprite shader has no such name (log279: Phaser 3's rewrites still reached it):
-    // the running Phaser decides too.
+    // Phaser 4 (the game since 2026-12) names its shaders NAME__PARTS__FRAGMENT/VERTEX; PokeRogue's
+    // own sprite shader has no such name (log279), so the running Phaser decides too. Its shaders get
+    // their corrections first, then the speed rewrites below, which match both Phaser's versions.
     const phaser4 = rt.phaserMajor >= 4 || /#define SHADER_NAME \w*__(?:FRAGMENT|VERTEX)\b/.test(src);
     if (phaser4) {
       const r = fixPhaser4(src);
@@ -39,10 +36,10 @@
       }
       src = r.src;
     }
-    if (rt.shaderFix && !phaser4) {
+    if (rt.shaderFix) {
       const r = rewriteShader(src);
       if (r.applied.length) {
-        const name = (/#define SHADER_NAME (\w+)/.exec(src) || [])[1] ||
+        const name = (/#define SHADER_NAME (\w+?)(?:__[A-Z]|\s)/.exec(src) || [])[1] ||
           (/spriteColors/.test(src) ? "PokeRogue sprite" : /terrainColor/.test(src) ? "PokeRogue field" : "a shader");
         const line = "[shaderfix] " + name + ": " + r.applied.join(", ");
         if (!shaderFixLogged.has(line)) shaderFixLogged.add(line), console.log(line);
@@ -148,11 +145,12 @@
   // PokeRogue's sprite shadow block works out where the pixel sits on the sprite, then draws the
   // shadow's ellipse in the bottom rows (spriteY >= 0.9) where the sprite is transparent or cut off:
   //   if ((spriteY >= 0.9 && (color.a == 0.0 || yOverflow))) { A } else if (yOverflow) { discard; }
+  // (Phaser 4's version without the outer parentheses)
   // -> if (spriteY >= 0.9) { if (color.a == 0.0 || yOverflow) { A } } else if (yOverflow) { discard; }
   // (the same: with spriteY >= 0.9 and the inner test false, yOverflow is false too), with width and
   // spriteX, which only A reads, worked out inside A. Most pixels then skip it.
   function shadowTests(block) {
-    const test = /if \(\(spriteY >= 0\.9 && \(color\.a == 0\.0 \|\| yOverflow\)\)\) \{/.exec(block);
+    const test = /if \((?:\(spriteY >= 0\.9 && \(color\.a == 0\.0 \|\| yOverflow\)\)|spriteY >= 0\.9 && \(color\.a == 0\.0 \|\| yOverflow\))\) \{/.exec(block);
     const moved = [/\s*float width = [^;]*;/, /\s*float spriteX = [^;]*;/].map((re) => re.exec(block));
     if (!test || moved.some((m) => !m || m.index > test.index)) return null;
     const open = test.index + test[0].length - 1, end = blockEnd(block, open);
@@ -179,12 +177,21 @@
       applied.push("texture pick (" + s.length + ")");
       return s.map((name, i) => "vec4 pkr_t" + i + " = texture2D(" + name + ", outTexCoord);").join(" ") + " pkr_texture = " + pick + ";";
     });
+    // Phaser 4's (its getTexture, after fixPhaser4): the same, returning the unit outTexDatum names.
+    src = src.replace(/if \((floor\(outTexDatum \+ 0\.5\)) == 0\.0\) return texture2D\((\w+), (\w+)\);((?:\s*else if \(\1 == float\(\d+\)\) return texture2D\(\w+, \3\);)+)\s*else return vec4\(0\.0, 0\.0, 0\.0, 0\.0\);/g, (chain, datum, s0, coord, rest) => {
+      const units = [[0, s0], ...[...rest.matchAll(/float\((\d+)\)\) return texture2D\((\w+),/g)].map((x) => [+x[1], x[2]])];
+      let pick = "vec4(0.0, 0.0, 0.0, 0.0)";
+      for (let i = units.length - 1; i >= 0; i--) pick = "(pkr_datum == " + units[i][0] + ".0 ? pkr_t" + i + " : " + pick + ")";
+      applied.push("texture pick (" + units.length + ")");
+      return units.map(([, name], i) => "vec4 pkr_t" + i + " = texture2D(" + name + ", " + coord + ");").join(" ") +
+        " float pkr_datum = " + datum + "; return " + pick + ";";
+    });
     // Phaser's tint effect (0 multiply, 1 fill, 2 solid colour) reaches the fragment shader as an
     // interpolated varying, which the Vita's GPU doesn't keep exactly at 2.0: the == test failed and
     // shapes drawn without a texture of their own (Graphics/Polygon fills: the summary's stats graph)
     // showed whatever texture was bound. Phaser only ever passes 0, 1 or 2, so rounding it is exact.
     const main = /void main\s*\(\s*(?:void)?\s*\)\s*\{/.exec(src);
-    if (main && /outTintEffect == [12]\.0/.test(src)) {
+    if (main && /outTintEffect == [12]\.0/.test(src) && /varying float outTintEffect;/.test(src)) { // (Phaser 4's is a vec4)
       src = src.replace(/outTintEffect == ([12])\.0\b/g, "pkr_tintEffect == $1.0");
       const at = main.index + main[0].length;
       src = src.slice(0, at) + " float pkr_tintEffect = floor(outTintEffect + 0.5);" + src.slice(at);
@@ -206,12 +213,13 @@
       const at = dn.index + dn[0].length - dn[1].length;
       let end = blockEnd(src, at + dn[1].length - 1);
       for (let e; end > 0 && (e = /^\s*else\b/.exec(src.slice(end)));) end = blockEnd(src, src.indexOf("{", end + e[0].length));
+      // (Phaser 4's field shader: fragColor and pkrBlendHardLight, the same function)
       const hl = end > 0 && !skip.has("hard light") &&
-        /color(?:\.rgb = blendHardLight\(color\.rgb, dayNightTint\)| = vec4\(blendHardLight\(color\.rgb, dayNightTint\), color\.a\));/.exec(src.slice(end));
+        /(\w+)(?:\.rgb = (?:pkrB|b)lendHardLight\(\1\.rgb, dayNightTint\)| = vec4\((?:pkrB|b)lendHardLight\(\1\.rgb, dayNightTint\), \1\.a\));/.exec(src.slice(end));
       if (end > 0) {
         const swap = (code, to) => "/*pkr<tint*/ " + code + " /*pkr|" + to + "*/";
         let tail = src.slice(end);
-        if (hl) tail = tail.slice(0, hl.index) + swap(hl[0], "color.rgb = color.rgb * pkr_tintMul + pkr_tintAdd;") + tail.slice(hl.index + hl[0].length);
+        if (hl) tail = tail.slice(0, hl.index) + swap(hl[0], hl[1] + ".rgb = " + hl[1] + ".rgb * pkr_tintMul + pkr_tintAdd;") + tail.slice(hl.index + hl[0].length);
         src = src.slice(0, mainAt.index) + swap("", hl ? "uniform vec3 pkr_tintMul; uniform vec3 pkr_tintAdd;" : "uniform vec3 pkr_dayNightTint;") +
           "\n" + src.slice(mainAt.index, at) + swap(src.slice(at, end), hl ? "" : "dayNightTint = pkr_dayNightTint;") + tail;
         applied.push("day/night colour per draw" + (hl ? " (with its blend)" : ""));
@@ -229,11 +237,23 @@
         applied.push("transparent early");
       }
     }
+    // Phaser 4's version (PokeRogue's additions after Phaser's texture read and tint): Phaser's tint
+    // returns (rgb * a, a) with a = texel alpha * tint alpha, so a transparent texel comes out as
+    // vec4(0.0) whatever the tint mode, and PokeRogue's day/night and terrain need a > 0.
+    if (!skip.has("transparent early") && /terrainColor/.test(src) && /\bfragColor = applyTint\(fragColor\);/.test(src)) {
+      const re = /vec4 fragColor = getTexture\(texCoord\);(?=\s*fragColor = applyTint\(fragColor\);)/;
+      if (re.test(src)) {
+        src = src.replace(re, "vec4 fragColor = getTexture(texCoord); if (fragColor.a == 0.0) { gl_FragColor = vec4(0.0); return; }");
+        applied.push("transparent early");
+      }
+    }
     // Per-pixel test && setting: the setting first, on its own.
+    // (Phaser 4's field shader names its colour fragColor, and its texture's v runs the other way:
+    // terrain colours the rows where outTexCoord.y < terrainColorRatio.)
     const splits = [
-      [/if \(color\.a > 0\.0 && (all\(lessThan\(vec3\(0\.0\), teraColor\)\))\) \{/g, (m) => [m[1], "color.a > 0.0"], "tera", "tera"],
-      [/if \(color\.a > 0\.0 && (!ignoreTimeTint)\) \{/g, (m) => [m[1], "color.a > 0.0"], "day/night", "daynight"],
-      [/if \(\s*(terrainColorRatio > 0\.0)\s*&& (\(1\.0 - terrainColorRatio\) < outTexCoord\.y)\s*&& (color\.a > 0\.0)\s*&& (\(any\(lessThan\(vec3\(0\.0\), terrainColor\)\)\))\s*\) \{/g,
+      [/if \((\w+\.a > 0\.0) && (all\(lessThan\(vec3\(0\.0\), teraColor\)\))\) \{/g, (m) => [m[2], m[1]], "tera", "tera"],
+      [/if \((\w+\.a > 0\.0) && (!ignoreTimeTint)\) \{/g, (m) => [m[2], m[1]], "day/night", "daynight"],
+      [/if \(\s*(terrainColorRatio > 0\.0)\s*&& (\(1\.0 - terrainColorRatio\) < outTexCoord\.y|outTexCoord\.y < terrainColorRatio)\s*&& (\w+\.a > 0\.0)\s*&& (\(any\(lessThan\(vec3\(0\.0\), terrainColor\)\)\)|any\(lessThan\(vec3\(0\.0\), terrainColor\)\))\s*\) \{/g,
         (m) => [m[1] + " && " + m[4], m[2] + " && " + m[3]], "terrain", "terrain"],
     ];
     for (const [re, split, name, markName] of splits) {

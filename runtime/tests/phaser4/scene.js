@@ -88,6 +88,17 @@ class TestScene extends Phaser.Scene {
     ctx.fillRect(4, 20, 16, 8);
     tex.add("panel", 0, 0, 16, 24, 16);
     tex.refresh();
+    // A second texture: batches with one and with two texture units, one after the other.
+    const tex2 = this.textures.createCanvas("atlas2", 64, 16);
+    const ctx2 = tex2.getContext();
+    for (let i = 0; i < 4; i++) {
+      ctx2.fillStyle = `hsl(${i * 90 + 20}, 60%, 40%)`;
+      ctx2.fillRect(i * 16, 0, 16, 16);
+      ctx2.fillStyle = "#000000";
+      ctx2.fillRect(i * 16 + 12, 12, 4, 4);
+      tex2.add("g" + i, 0, i * 16, 0, 16, 16);
+    }
+    tex2.refresh();
     this.cameras.main.setBackgroundColor("#202830");
 
     // Loose sprites and images straight on the display list.
@@ -99,12 +110,23 @@ class TestScene extends Phaser.Scene {
       if (i % 6 === 5) s.setAlpha(0.9, 0.6, 0.3, 1);
       s.setOrigin((i % 3) / 2, (i % 2) / 2);
     }
+    for (let i = 0; i < 6; i++) this.add.image(30 + i * 50, 62, i % 2 ? "atlas" : "atlas2", (i % 2 ? "f" : "g") + (i % 4));
+    // Animations (the update list visits the sprites whose animation plays): looping, loose and in a
+    // container, and one that plays once.
+    const frames = (n) => Array.from({ length: n }, (_, i) => ({ key: "atlas", frame: "f" + i }));
+    this.anims.create({ key: "spin", frames: frames(8), frameRate: 30, repeat: -1 });
+    this.anims.create({ key: "once", frames: frames(4), frameRate: 30, repeat: 0 });
+    this.onceDone = 0;
+    this.spinners = [this.add.sprite(900, 30, "atlas", "f0").play("spin")];
+    this.once = this.add.sprite(930, 30, "atlas", "f0").play("once");
+    this.once.on("animationcomplete", () => this.onceDone++);
     // Containers: nested, scaled, rotated, with alpha.
     const outer = this.add.container(40, 80).setAlpha(0.8);
     for (let r = 0; r < 4; r++) {
       const row = this.add.container(0, r * 40).setScale(1 + r * 0.25).setAngle(r * 3);
       if (r === 2) row.setAlpha(0.6).setScrollFactor(0.5, 0.75); // multiplied with the outer's
       (this.rows = this.rows || []).push(row);
+      if (r === 1) row.add(this.spinners[this.spinners.length] = this.add.sprite(300, 0, "atlas", "f3").play({ key: "spin", startFrame: 3 }));
       for (let i = 0; i < 12; i++) {
         const s = this.add.sprite(i * 24, 0, "atlas", "f" + ((i + r) % 8));
         if ((i + r) % 4 === 0) s.setTint(0xffd080);
@@ -181,7 +203,7 @@ async function run() {
   const rt = globalThis.__rt, fp = rt.fastpath4;
   report("phaser4: runtime saw Phaser " + Phaser.VERSION, rt.phaserMajor === 4);
   const groups = fp ? fp.groups.map((g) => g.name) : [];
-  const expected = ["uniforms", "sprites"];
+  const expected = ["uniforms", "sprites", "batches"];
   report("phaser4: fast paths installed", fp && fp.on && expected.every((n) => groups.includes(n)), groups.join(", ") || "none");
   report("phaser4: scene renders frames", game.scene.getScene("test").frames >= 10);
   const gl = game.renderer.gl;
@@ -204,6 +226,30 @@ async function run() {
   const before = state();
   await nextFrames(game, 2);
   report("phaser4: containers in containers keep their alpha and scroll factor", state() === before, before);
+  // The flushes found their texture count and program unchanged (js/fastpath4.js 3); the probe
+  // below compares their GL calls with Phaser's.
+  const b0 = rt.fp4BatchStats();
+  await nextFrames(game, 2);
+  const b1 = rt.fp4BatchStats();
+  report("phaser4: batch flushes reuse the texture count and program", b1.ftcSkips > b0.ftcSkips && b1.suiteSkips > b0.suiteSkips,
+    JSON.stringify({ texCount: (b1.ftcSkips - b0.ftcSkips) / 2, program: (b1.suiteSkips - b0.suiteSkips) / 2 }));
+  // The update list (js/fastpath4.js 4): playing animations advance, a finished one stops, a sprite
+  // added later animates too, and stopped ones leave the set.
+  const scene = game.scene.getScene("test"), playing = rt.fp4Playing;
+  const at = () => scene.spinners.map((sp) => sp.frame.name).join(",");
+  const a0 = at();
+  await nextFrames(game, 5);
+  const late = scene.add.sprite(870, 30, "atlas", "f0").play("spin");
+  scene.spinners.push(late);
+  const a1 = at(), l0 = late.frame.name;
+  await nextFrames(game, 5);
+  const anim = { before: a0, after: a1, late: l0 + ">" + late.frame.name, onceDone: scene.onceDone, playing: playing ? playing.size : -1 };
+  report("phaser4: animations play through the update list", !!playing && a0 !== a1 && l0 !== late.frame.name &&
+    scene.onceDone === 1 && !scene.once.anims.isPlaying && playing.size === 3, JSON.stringify(anim));
+  for (const sp of scene.spinners) sp.anims.stop();
+  scene.once.destroy();
+  await nextFrames(game, 2);
+  report("phaser4: stopped animations leave the update", playing.size === 0, String(playing.size));
   await probe(game, "probe_verify_gl4.js", "__vf4", 8);
   done();
 }
