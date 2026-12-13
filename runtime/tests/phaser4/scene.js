@@ -256,7 +256,7 @@ async function run() {
   await nextFrames(game, 2);
   const s1 = globalThis.__native.p4RenderStats(), d = {};
   for (const k in s1) d[k] = (s1[k] - s0[k]) / 2;
-  report("phaser4: native sprite path used", d.native >= 50 && d.custom >= 12 && d.childFast >= 40 && d.childContainer >= 1 && d.nineSlice >= 4 && d.childSlow >= 1 && d.childSlowSetInC >= 8 && d.childSlowSubmitted >= 6, JSON.stringify(d));
+  report("phaser4: native sprite path used", d.native >= 50 && d.custom >= 12 && d.childFast >= 40 && d.childContainer >= 1 && d.nineSlice >= 4 && d.childSlow >= 1 && d.childSlowSetInC >= 8 && d.childSlowSubmitted >= 6 && d.batchCalls >= 12, JSON.stringify(d));
   // Bitmap texts drawn natively, loose and in containers (11 with something to draw, 40 characters
   // and 14 shadows).
   report("phaser4: bitmap texts drawn natively", d.bitmapText === 11 && d.bitmapChars === 54, JSON.stringify({ texts: d.bitmapText, chars: d.bitmapChars }));

@@ -150,7 +150,7 @@
     if (groups.length > before) {
       const n = N.p4RenderSetup(Object.assign({ renderMask: GOP.constructor.RENDER_MASK !== undefined ? GOP.constructor.RENDER_MASK : GO.GameObject.RENDER_MASK,
         skipCheck: P.BlendModes.SKIP_CHECK }, fns));
-      groups[groups.length - 1].swaps.push([SQ, "run", SQ.run, n.run]);
+      groups[groups.length - 1].swaps.push([SQ, "run", SQ.run, n.run], [BHQ, "batch", BHQ.batch, n.batch]);
       // Containers, nine-slices and bitmap texts keep the renderer they were made with (in their render steps):
       // the native one, which runs Phaser's while the fast paths are off.
       ContainerP.renderWebGL = n.container;

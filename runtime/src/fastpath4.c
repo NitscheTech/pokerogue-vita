@@ -326,13 +326,14 @@ static JSValue run_fn; // the native SubmitterQuad.run
 static JSValue container_fn; // the native ContainerWebGLRenderer
 static JSValue nine_fn;      // the native NineSliceWebGLRenderer
 static JSValue bt_fn;        // the native BitmapTextWebGLRenderer
+static JSValue batch_fn;     // the native BatchHandlerQuad.batch
 static JSValue nine_ro;      // its render options ({ multiTexturing: true }, as Phaser's)
 static int render_mask = 15, skip_check = -1;
 static bool r_ready, r_on;
 // What ran (p4RenderStats, for tests and the log): objects submitted in C (with Phaser's batch
 // handler / with the game's), container children passed the multipliers, children rendered with
 // Phaser's round trip, runs left to Phaser's SubmitterQuad.run.
-static double st_native, st_custom, st_child_fast, st_child_ct, st_child_slow, st_run_js, st_nine, st_bt, st_bt_chars, st_child_set, st_child_set_fast;
+static double st_native, st_custom, st_child_fast, st_child_ct, st_child_slow, st_run_js, st_nine, st_bt, st_bt_chars, st_child_set, st_child_set_fast, st_batch;
 
 // Prototypes of children whose alpha / scroll factor accessors and methods are Phaser's (asked of
 // js/fastpath4.js protoOk once per prototype): 1, an object with Phaser's Alpha (the container
@@ -674,6 +675,8 @@ out:
 typedef struct {
     float quad[8];
     double u0, v0, u1, v1;
+    bool tex_rect;           // tx, ty, tw, th given (batch's own arguments) instead of u0..v1
+    double tx, ty, tw, th;
     double tint_mode;
     uint32_t tint[4];  // TL, BL, TR, BR
     JSValue tint2[4];  // TL, BL, TR, BR (the game object's values)
@@ -729,6 +732,7 @@ static int quad_batch(JSContext *ctx, JSValueConst bh, JSValueConst dctx, JSValu
     const float *q = s->quad;
     // batch(ctx, tex, x0=q0, y0=q1, x1=q2, y1=q3, x2=q6, y2=q7, x3=q4, y3=q5, ...)
     double tx = s->u0, ty = s->v0, tw = s->u1 - s->u0, th = s->v1 - s->v0;
+    if (s->tex_rect) tx = s->tx, ty = s->ty, tw = s->tw, th = s->th;
     float d = (float)datum;
     v[0] = q[2]; v[1] = q[3]; v[2] = (float)tx; v[3] = (float)(ty + th); v[4] = d; w[5] = t2[1]; w[6] = s->tint[1];
     v[7] = q[0]; v[8] = q[1]; v[9] = (float)tx; v[10] = (float)ty; v[11] = d; w[12] = t2[0]; w[13] = s->tint[0];
@@ -927,7 +931,7 @@ static int submit(JSContext *ctx, JSValueConst sub, JSValueConst dctx, JSValueCo
     JS_FreeValue(ctx, f);
     f = JS_GetProperty(ctx, bh, AT[A_batch]);
     if (JS_IsException(f)) goto out;
-    bool native_batch = same_fn(f, FN[F_batch]);
+    bool native_batch = same_fn(f, FN[F_batch]) || same_fn(f, batch_fn);
     if (native_batch) {
         JSValue ur = JS_GetProperty(ctx, bh, AT[A_updateRenderOptions]), bt = JS_GetProperty(ctx, bh, AT[A_batchTextures]);
         native_batch = same_fn(ur, FN[F_updateRenderOptions]) && same_fn(bt, FN[F_batchTextures]);
@@ -972,6 +976,36 @@ out:
     JS_FreeValue(ctx, calc);
     JS_FreeValue(ctx, tr_quad);
     return rc;
+}
+
+// BatchHandlerQuad.prototype.batch(currentContext, glTexture, x0, y0, x1, y1, x2, y2, x3, y3, texX,
+// texY, texWidth, texHeight, tintMode, tintTL, tintBL, tintTR, tintBR, renderOptions, tint2TL,
+// tint2BL, tint2TR, tint2BR) as quad_batch, for the game's batch handlers that call it as their
+// super.batch (1.1.20), when the handler's updateRenderOptions and batchTextures are Phaser's.
+static JSValue js_p4_batch(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    if (r_on && argc >= 20) {
+        JSValue ur = JS_GetProperty(ctx, this_val, AT[A_updateRenderOptions]), bt = JS_GetProperty(ctx, this_val, AT[A_batchTextures]);
+        bool mine = same_fn(ur, FN[F_updateRenderOptions]) && same_fn(bt, FN[F_batchTextures]);
+        JS_FreeValue(ctx, ur);
+        JS_FreeValue(ctx, bt);
+        if (JS_IsException(ur) || JS_IsException(bt)) return JS_EXCEPTION;
+        if (mine) {
+            sub_out s = {.tex_rect = true};
+            double a[18];
+            for (int k = 0; k < 18; k++) if (JS_ToFloat64(ctx, &a[k], argv[2 + k])) return JS_EXCEPTION;
+            // quad in the transformer's order: x0 y0, x1 y1, x3 y3, x2 y2 (batch gets x2/y2 = quad 6/7)
+            static const int qi[8] = {0, 1, 2, 3, 6, 7, 4, 5};
+            for (int k = 0; k < 8; k++) s.quad[qi[k]] = (float)a[k];
+            s.tx = a[8], s.ty = a[9], s.tw = a[10], s.th = a[11];
+            s.tint_mode = a[12];
+            for (int k = 0; k < 4; k++) s.tint[k] = (uint32_t)to_i32(a[13 + k]);
+            for (int k = 0; k < 4; k++) s.tint2[k] = 20 + k < argc ? argv[20 + k] : JS_UNDEFINED;
+            if (quad_batch(ctx, this_val, argv[0], argv[1], argv[19], &s)) return JS_EXCEPTION;
+            st_batch++;
+            return JS_UNDEFINED;
+        }
+    }
+    return JS_Call(ctx, FN[F_batch], this_val, argc, argv);
 }
 
 // SubmitterQuad.prototype.run.
@@ -1133,7 +1167,7 @@ static int nine_slice(JSContext *ctx, JSValueConst src, JSValueConst dctx, JSVal
     if (JS_IsException(bh)) return -1;
     JSValue b = JS_GetProperty(ctx, bh, AT[A_batch]), ur = JS_GetProperty(ctx, bh, AT[A_updateRenderOptions]),
             bt = JS_GetProperty(ctx, bh, AT[A_batchTextures]);
-    bool mine = same_fn(b, FN[F_batch]) && same_fn(ur, FN[F_updateRenderOptions]) && same_fn(bt, FN[F_batchTextures]);
+    bool mine = (same_fn(b, FN[F_batch]) || same_fn(b, batch_fn)) && same_fn(ur, FN[F_updateRenderOptions]) && same_fn(bt, FN[F_batchTextures]);
     JS_FreeValue(ctx, b);
     JS_FreeValue(ctx, ur);
     JS_FreeValue(ctx, bt);
@@ -1285,7 +1319,7 @@ static int bitmap_text(JSContext *ctx, JSValueConst src, JSValueConst dctx, JSVa
         if (JS_IsException(bh)) goto out;
         JSValue f = JS_GetProperty(ctx, bh, AT[A_batch]), ur = JS_GetProperty(ctx, bh, AT[A_updateRenderOptions]),
                 bt = JS_GetProperty(ctx, bh, AT[A_batchTextures]);
-        bool mine = same_fn(f, FN[F_batch]) && same_fn(ur, FN[F_updateRenderOptions]) && same_fn(bt, FN[F_batchTextures]);
+        bool mine = (same_fn(f, FN[F_batch]) || same_fn(f, batch_fn)) && same_fn(ur, FN[F_updateRenderOptions]) && same_fn(bt, FN[F_batchTextures]);
         JS_FreeValue(ctx, f);
         JS_FreeValue(ctx, ur);
         JS_FreeValue(ctx, bt);
@@ -2345,6 +2379,7 @@ static JSValue js_p4_render_stats(JSContext *ctx, JSValueConst this_val, int arg
     JS_SetPropertyStr(ctx, o, "childSlowSetInC", JS_NewFloat64(ctx, st_child_set));
     JS_SetPropertyStr(ctx, o, "childSlowSubmitted", JS_NewFloat64(ctx, st_child_set_fast));
     JS_SetPropertyStr(ctx, o, "runJS", JS_NewFloat64(ctx, st_run_js));
+    JS_SetPropertyStr(ctx, o, "batchCalls", JS_NewFloat64(ctx, st_batch));
     JS_SetPropertyStr(ctx, o, "drawsNative", JS_NewFloat64(ctx, st_draws_native));
     JS_SetPropertyStr(ctx, o, "drawsJS", JS_NewFloat64(ctx, st_draws_js));
     return o;
@@ -2385,6 +2420,8 @@ static JSValue js_p4_render_setup(JSContext *ctx, JSValueConst this_val, int arg
     JS_SetPropertyStr(ctx, out, "container", JS_DupValue(ctx, container_fn));
     nine_fn = JS_NewCFunction(ctx, js_p4_nine, "NineSliceWebGLRenderer", 4);
     JS_SetPropertyStr(ctx, out, "nineSlice", JS_DupValue(ctx, nine_fn));
+    batch_fn = JS_NewCFunction(ctx, js_p4_batch, "batch", 24);
+    JS_SetPropertyStr(ctx, out, "batch", JS_DupValue(ctx, batch_fn));
     bt_fn = JS_NewCFunction(ctx, js_p4_bitmap_text, "BitmapTextWebGLRenderer", 4);
     JS_SetPropertyStr(ctx, out, "bitmapText", JS_DupValue(ctx, bt_fn));
     nine_ro = JS_NewObject(ctx);

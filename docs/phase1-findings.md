@@ -2310,3 +2310,16 @@ first creation of programs (Phaser's DeepCopy and createVAO on a getCurrentProgr
   ones of other kinds). tests/phaser4: the custom-submitter sprites sit in a container with alpha and
   a scroll factor, one with corner alphas and its own scroll factor; the GL calls match Phaser's and
   their fields are back after each frame.
+
+### The game's sprite batch handlers' super.batch in C (runtime 1.1.21, 2026-12-13)
+- log306 (console, wave 60): BatchHandlerQuad.batch in JS 6.4% self, with updateRenderOptions
+  1.7%: the game's field and Pokémon sprite handlers (one sprite per draw) take Phaser's batch as
+  their super.batch, so it ran in JS for each of them, while the same work for Phaser's own
+  handlers was already in C (quad_batch).
+- 1.1.21: BatchHandlerQuad.prototype.batch is native (in the "sprites" group's switch): the same
+  steps as Phaser's through quad_batch (setCurrentBatchNode, run and updateShaderConfig still called
+  on the object, so the game's overrides run), when the handler's updateRenderOptions and
+  batchTextures are Phaser's; else Phaser's. The texture rectangle is passed as batch gets it
+  (texX + texWidth computed as Phaser does). The native submitter and renderers treat it as Phaser's.
+- tests/phaser4: the test's batch handler (super.batch, as the game's) goes through it, 13 calls a
+  frame; GL calls identical to Phaser's. Live game, a battle: 224 calls a second.
