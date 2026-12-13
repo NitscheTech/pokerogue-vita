@@ -292,7 +292,8 @@ static JSValue js_p4_apply_uniforms(JSContext *ctx, JSValueConst this_val, int a
     X(blendMode) X(getClone) X(setBlendMode) X(use) X(release) X(alpha) X(willRender) X(displayList) \
     X(active) X(renderFlags) X(cameraFilter) X(id) X(alphaTopLeft) X(alphaTopRight) X(alphaBottomLeft) \
     X(alphaBottomRight) X(setScrollFactor) X(setAlpha) X(renderWebGLStep) X(_renderSteps) X(width) \
-    X(height) X(getViewMatrix) X(willRoundVertices) X(safe) X(safeAuto) X(full) X(fullAuto) X(push) X(_alpha)
+    X(height) X(getViewMatrix) X(willRoundVertices) X(safe) X(safeAuto) X(full) X(fullAuto) X(push) X(_alpha) X(vertices) X(vx) X(vy) X(u) X(v) X(tint) \
+    X(BatchHandler)
 
 enum {
 #define X(n) A_##n,
@@ -311,27 +312,30 @@ static JSAtom AT[A_COUNT];
 enum {
     F_runJS, F_setRenderOptions, F_batch, F_updateRenderOptions, F_batchTextures, F_texRun, F_trRun,
     F_runBegin, F_runEnd, F_willRender, F_willRound, F_getViewMatrix, F_addToRenderList, F_spriteRender,
-    F_imageRender, F_textRender, F_containerJS, F_renderStep, F_protoOk, F_COUNT
+    F_imageRender, F_textRender, F_containerJS, F_renderStep, F_protoOk, F_nineJS, F_COUNT
 };
 static const char *const f_names[F_COUNT] = {
     "runJS", "setRenderOptions", "batch", "updateRenderOptions", "batchTextures", "texRun", "trRun",
     "runBegin", "runEnd", "willRender", "willRound", "getViewMatrix", "addToRenderList", "spriteRender",
-    "imageRender", "textRender", "containerJS", "renderStep", "protoOk",
+    "imageRender", "textRender", "containerJS", "renderStep", "protoOk", "nineJS",
 };
 static JSValue FN[F_COUNT];
 static JSValue run_fn; // the native SubmitterQuad.run
 static JSValue container_fn; // the native ContainerWebGLRenderer
+static JSValue nine_fn;      // the native NineSliceWebGLRenderer
+static JSValue nine_ro;      // its render options ({ multiTexturing: true }, as Phaser's)
 static int render_mask = 15, skip_check = -1;
 static bool r_ready, r_on;
 // What ran (p4RenderStats, for tests and the log): objects submitted in C (with Phaser's batch
 // handler / with the game's), container children passed the multipliers, children rendered with
 // Phaser's round trip, runs left to Phaser's SubmitterQuad.run.
-static double st_native, st_custom, st_child_fast, st_child_ct, st_child_slow, st_run_js;
+static double st_native, st_custom, st_child_fast, st_child_ct, st_child_slow, st_run_js, st_nine;
 
 // Prototypes of children whose alpha / scroll factor accessors and methods are Phaser's (asked of
 // js/fastpath4.js protoOk once per prototype): 1, an object with Phaser's Alpha (the container
 // passes it the multipliers instead of setting and restoring them); 2, a container with Phaser's
-// AlphaSingle and Container.setScrollFactor (child_container); 0, neither.
+// AlphaSingle and Container.setScrollFactor (child_container); 3, an object with AlphaSingle and
+// ScrollFactor (a nine-slice: child_nine); 0, none of them.
 #define PROTO_CACHE 64
 static JSValue proto_seen[PROTO_CACHE];
 static int8_t proto_ok[PROTO_CACHE];
@@ -1055,6 +1059,155 @@ static int proto_fast(JSContext *ctx, JSValueConst child) {
     return ok;
 }
 
+// Phaser's NineSliceWebGLRenderer(renderer, src, drawingContext, parentMatrix) when its batch
+// handler is Phaser's (BatchHandlerQuad.batch as quad_batch). GetCalcMatrix's matrices are its
+// module's own, overwritten at each use: kept here in locals. m: a container's multipliers.
+// 1: drawn; 0: another batch handler (the caller runs Phaser's); -1.
+static int nine_slice(JSContext *ctx, JSValueConst src, JSValueConst dctx, JSValueConst parent, const mul_t *m) {
+    JSValue bh = role_node(ctx, src, AT[A_BatchHandler]);
+    if (JS_IsException(bh)) return -1;
+    JSValue b = JS_GetProperty(ctx, bh, AT[A_batch]), ur = JS_GetProperty(ctx, bh, AT[A_updateRenderOptions]),
+            bt = JS_GetProperty(ctx, bh, AT[A_batchTextures]);
+    bool mine = same_fn(b, FN[F_batch]) && same_fn(ur, FN[F_updateRenderOptions]) && same_fn(bt, FN[F_batchTextures]);
+    JS_FreeValue(ctx, b);
+    JS_FreeValue(ctx, ur);
+    JS_FreeValue(ctx, bt);
+    if (!mine) { JS_FreeValue(ctx, bh); return 0; }
+    int rc = -1;
+    JSValue verts = JS_GetProperty(ctx, src, AT[A_vertices]), camera = JS_UNDEFINED, cmat = JS_UNDEFINED;
+    JSValue frame = JS_UNDEFINED, source = JS_UNDEFINED, gltex = JS_UNDEFINED;
+    double n;
+    if (JS_IsException(verts) || gnum(ctx, verts, A_length, &n)) goto out;
+    if (n == 0) { rc = 1; goto out; }
+    camera = JS_GetProperty(ctx, dctx, AT[A_camera]);
+    if (JS_IsException(camera) || add_to_render_list(ctx, camera, src)) goto out;
+    double alpha;
+    if (gnum(ctx, src, A_alpha, &alpha)) goto out;
+    if (m->on) alpha = clamp01(alpha * m->alpha);
+    // GetCalcMatrix(src, camera, parentMatrix, !useCanvas).calc
+    bool use_canvas;
+    if (gbool(ctx, dctx, A_useCanvas, &use_canvas)) goto out;
+    cmat = JS_GetProperty(ctx, camera, AT[use_canvas ? A_matrixCombined : A_matrix]);
+    if (JS_IsException(cmat)) goto out;
+    float *vm = mat_of(ctx, cmat);
+    if (!vm) { JS_ThrowTypeError(ctx, "fastpath4: camera matrix"); goto out; }
+    double csx, csy, sfx, sfy;
+    if (gnum(ctx, camera, A_scrollX, &csx) || gnum(ctx, camera, A_scrollY, &csy) ||
+        gnum(ctx, src, A_scrollFactorX, &sfx) || gnum(ctx, src, A_scrollFactorY, &sfy)) goto out;
+    if (m->on) sfx = sfx * m->sfx, sfy = sfy * m->sfy;
+    float cm[6], sm[6];
+    cm[0] = vm[0]; cm[1] = vm[1]; cm[2] = vm[2]; cm[3] = vm[3]; // camMatrix.copyWithScrollFactorFrom
+    {
+        double sx = csx * (1.0 - sfx), sy = csy * (1.0 - sfy);
+        cm[4] = (float)((double)vm[0] * sx + (double)vm[2] * sy + (double)vm[4]);
+        cm[5] = (float)((double)vm[1] * sx + (double)vm[3] * sy + (double)vm[5]);
+    }
+    if (JS_ToBool(ctx, parent)) { // calcMatrix.multiply(parentMatrix)
+        float *pm = mat_of(ctx, parent);
+        if (!pm) { JS_ThrowTypeError(ctx, "fastpath4: parent matrix"); goto out; }
+        double a = cm[0], b2 = cm[1], c = cm[2], d = cm[3], e = cm[4], f2 = cm[5];
+        double sa = pm[0], sb = pm[1], sc = pm[2], sd = pm[3], se = pm[4], sf = pm[5];
+        cm[0] = (float)((sa * a) + (sb * c));
+        cm[1] = (float)((sa * b2) + (sb * d));
+        cm[2] = (float)((sc * a) + (sd * c));
+        cm[3] = (float)((sc * b2) + (sd * d));
+        cm[4] = (float)((se * a) + (sf * c) + e);
+        cm[5] = (float)((se * b2) + (sf * d) + f2);
+    }
+    double gx, gy, rot, scx, scy;
+    if (gnum(ctx, src, A_x, &gx) || gnum(ctx, src, A_y, &gy) || gnum(ctx, src, A_rotation, &rot) ||
+        gnum(ctx, src, A_scaleX, &scx) || gnum(ctx, src, A_scaleY, &scy)) goto out;
+    {   // spriteMatrix.applyITRS
+        double sn = m_sin(rot), cs = m_cos(rot);
+        sm[4] = (float)gx;
+        sm[5] = (float)gy;
+        sm[0] = (float)(cs * scx);
+        sm[1] = (float)(sn * scx);
+        sm[2] = (float)(-sn * scy);
+        sm[3] = (float)(cs * scy);
+    }
+    {   // calcMatrix.multiply(spriteMatrix)
+        double a = cm[0], b2 = cm[1], c = cm[2], d = cm[3], e = cm[4], f2 = cm[5];
+        double sa = sm[0], sb = sm[1], sc = sm[2], sd = sm[3], se = sm[4], sf = sm[5];
+        cm[0] = (float)((sa * a) + (sb * c));
+        cm[1] = (float)((sa * b2) + (sb * d));
+        cm[2] = (float)((sc * a) + (sd * c));
+        cm[3] = (float)((sc * b2) + (sd * d));
+        cm[4] = (float)((se * a) + (sf * c) + e);
+        cm[5] = (float)((se * b2) + (sf * d) + f2);
+    }
+    double tint;
+    sub_out s = {.tint2 = {JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED}};
+    if (gnum(ctx, src, A_tint, &tint)) goto out;
+    uint32_t color = tint_alpha(tint, alpha);
+    for (int k = 0; k < 4; k++) s.tint[k] = color;
+    frame = JS_GetProperty(ctx, src, AT[A_frame]);
+    if (JS_IsException(frame)) goto out;
+    source = JS_GetProperty(ctx, frame, AT[A_source]);
+    if (JS_IsException(source)) goto out;
+    gltex = JS_GetProperty(ctx, source, AT[A_glTexture]);
+    if (JS_IsException(gltex) || gnum(ctx, src, A_tintMode, &s.tint_mode)) goto out;
+    for (int64_t i = 0; i < (int64_t)n; i += 6) {
+        double x, y, xw, yh;
+        JSValue vtl = JS_GetPropertyInt64(ctx, verts, i + 1);
+        if (JS_IsException(vtl)) goto out;
+        JSValue vbr = JS_GetPropertyInt64(ctx, verts, i + 2);
+        if (JS_IsException(vbr)) { JS_FreeValue(ctx, vtl); goto out; }
+        int r = gnum(ctx, vtl, A_vx, &x) || gnum(ctx, vtl, A_vy, &y) || gnum(ctx, vbr, A_vx, &xw) || gnum(ctx, vbr, A_vy, &yh) ||
+                gnum(ctx, vtl, A_u, &s.u0) || gnum(ctx, vtl, A_v, &s.v0) || gnum(ctx, vbr, A_u, &s.u1) || gnum(ctx, vbr, A_v, &s.v1);
+        JS_FreeValue(ctx, vtl);
+        JS_FreeValue(ctx, vbr);
+        if (r) goto out;
+        double a = cm[0], b2 = cm[1], c = cm[2], d = cm[3], e = cm[4], f2 = cm[5]; // calcMatrix.setQuad
+        s.quad[0] = (float)(x * a + y * c + e);
+        s.quad[1] = (float)(x * b2 + y * d + f2);
+        s.quad[2] = (float)(x * a + yh * c + e);
+        s.quad[3] = (float)(x * b2 + yh * d + f2);
+        s.quad[4] = (float)(xw * a + yh * c + e);
+        s.quad[5] = (float)(xw * b2 + yh * d + f2);
+        s.quad[6] = (float)(xw * a + y * c + e);
+        s.quad[7] = (float)(xw * b2 + y * d + f2);
+        if (quad_batch(ctx, bh, dctx, gltex, nine_ro, &s)) goto out;
+    }
+    st_nine++;
+    rc = 1;
+out:
+    JS_FreeValue(ctx, gltex);
+    JS_FreeValue(ctx, source);
+    JS_FreeValue(ctx, frame);
+    JS_FreeValue(ctx, cmat);
+    JS_FreeValue(ctx, camera);
+    JS_FreeValue(ctx, verts);
+    JS_FreeValue(ctx, bh);
+    return rc;
+}
+
+// NineSlice.prototype.renderWebGL.
+static JSValue js_p4_nine(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    if (r_on && argc >= 4) {
+        mul_t m = {1, 1, 1, false};
+        int r = nine_slice(ctx, argv[1], argv[2], argv[3], &m);
+        if (r < 0) return JS_EXCEPTION;
+        if (r) return JS_UNDEFINED;
+    }
+    return JS_Call(ctx, FN[F_nineJS], this_val, argc, argv);
+}
+
+// A nine-slice in a container (AlphaSingle and ScrollFactor, its render step Phaser's or the
+// native one) drawn with the multipliers. 1: drawn; 0: not one; -1.
+static int child_nine(JSContext *ctx, JSValueConst child, JSValueConst dctx, JSValueConst tm, const mul_t *m) {
+    int ok = proto_fast(ctx, child);
+    if (ok != 3) return ok < 0 ? -1 : 0;
+    JSValue steps = JS_GetProperty(ctx, child, AT[A__renderSteps]);
+    if (JS_IsException(steps)) return -1;
+    JSValue step = JS_GetPropertyUint32(ctx, steps, 0);
+    JS_FreeValue(ctx, steps);
+    if (JS_IsException(step)) return -1;
+    bool mine = same_fn(step, nine_fn) || same_fn(step, FN[F_nineJS]);
+    JS_FreeValue(ctx, step);
+    return mine ? nine_slice(ctx, child, dctx, tm, m) : 0;
+}
+
 // A container child drawn with the multipliers: an image, sprite or text whose render step is
 // Phaser's, submitted by the native SubmitterQuad.run with Phaser's setRenderOptions (the game's
 // own read the object, and might read its alpha). 1: drawn; 0: not one (the caller does what
@@ -1250,6 +1403,9 @@ static JSValue js_p4_container(JSContext *ctx, JSValueConst this_val, int argc, 
             f = child_container(ctx, renderer, child, cur, tm, children, i, &m);
             if (f < 0) goto child_out;
             if (f) { rc = 0; st_child_ct++; goto child_out; }
+            f = child_nine(ctx, child, cur, tm, &m);
+            if (f < 0) goto child_out;
+            if (f) { rc = 0; goto child_out; }
         }
         st_child_slow++;
         // Phaser's way: the multipliers set on the child around its render step.
@@ -1331,6 +1487,7 @@ static JSValue js_p4_render_stats(JSContext *ctx, JSValueConst this_val, int arg
     JS_SetPropertyStr(ctx, o, "native", JS_NewFloat64(ctx, st_native));
     JS_SetPropertyStr(ctx, o, "custom", JS_NewFloat64(ctx, st_custom));
     JS_SetPropertyStr(ctx, o, "childFast", JS_NewFloat64(ctx, st_child_fast));
+    JS_SetPropertyStr(ctx, o, "nineSlice", JS_NewFloat64(ctx, st_nine));
     JS_SetPropertyStr(ctx, o, "childContainer", JS_NewFloat64(ctx, st_child_ct));
     JS_SetPropertyStr(ctx, o, "childSlow", JS_NewFloat64(ctx, st_child_slow));
     JS_SetPropertyStr(ctx, o, "runJS", JS_NewFloat64(ctx, st_run_js));
@@ -1370,6 +1527,10 @@ static JSValue js_p4_render_setup(JSContext *ctx, JSValueConst this_val, int arg
     JS_SetPropertyStr(ctx, out, "run", JS_DupValue(ctx, run_fn));
     container_fn = JS_NewCFunction(ctx, js_p4_container, "ContainerWebGLRenderer", 7);
     JS_SetPropertyStr(ctx, out, "container", JS_DupValue(ctx, container_fn));
+    nine_fn = JS_NewCFunction(ctx, js_p4_nine, "NineSliceWebGLRenderer", 4);
+    JS_SetPropertyStr(ctx, out, "nineSlice", JS_DupValue(ctx, nine_fn));
+    nine_ro = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, nine_ro, "multiTexturing", JS_TRUE);
     return out;
 }
 

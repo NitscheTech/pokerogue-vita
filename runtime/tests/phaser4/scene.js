@@ -139,6 +139,9 @@ class TestScene extends Phaser.Scene {
     const box = this.add.container(40, 300);
     box.add(this.add.text(0, 0, "in a container", { fontSize: "14px", color: "#ffee88", stroke: "#000000", strokeThickness: 2 }));
     box.add(this.add.nineslice(200, 10, "atlas", "panel", 120, 40, 4, 4, 4, 4));
+    // Nine-slices (the game's windows): rotated, faded, scroll factor, in a container with alpha.
+    box.add(this.add.nineslice(30, 60, "atlas", "panel", 90, 30, 5, 5, 5, 5).setAlpha(0.7).setAngle(4).setScrollFactor(0.5));
+    outer.add(this.add.nineslice(10, 170, "atlas", "panel", 150, 28, 4, 4, 4, 4).setOrigin(0).setScale(1.5, 1));
     this.add.nineslice(500, 300, "atlas", "panel", 200, 60, 6, 6, 6, 6).setTint(0x88ccff);
     this.add.graphics().fillStyle(0x44aa66, 0.8).fillRect(760, 260, 60, 20);
     this.add.rectangle(760, 380, 50, 16, 0xcc4444, 0.9).setOrigin(0, 0);
@@ -195,7 +198,7 @@ async function run() {
   await nextFrames(game, 2);
   const s1 = globalThis.__native.p4RenderStats(), d = {};
   for (const k in s1) d[k] = (s1[k] - s0[k]) / 2;
-  report("phaser4: native sprite path used", d.native >= 50 && d.custom >= 12 && d.childFast >= 40 && d.childContainer >= 1 && d.childSlow >= 1, JSON.stringify(d));
+  report("phaser4: native sprite path used", d.native >= 50 && d.custom >= 12 && d.childFast >= 40 && d.childContainer >= 1 && d.nineSlice >= 4 && d.childSlow >= 1, JSON.stringify(d));
   // Containers in containers get the parent's alpha and scroll factor set for their render and back.
   const rows = game.scene.getScene("test").rows, state = () => JSON.stringify(rows.map((c) => [c.alpha, c.renderFlags, c.scrollFactorX, c.scrollFactorY]));
   const before = state();

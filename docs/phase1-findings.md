@@ -2038,7 +2038,7 @@ title screen showed snow and no menu, which sits to the right), and some images 
   debug.js so it gets past login): title screen with its menu, a battle and the save-slot screen
   drawn right. Not yet confirmed on the console.
 
-### Phaser 4 without the fast paths: ~98 ms of JS per battle frame (log287); the first ones back (runtime 1.1.11, 2026-12-13)
+### Phaser 4 without the fast paths: ~98 ms of JS per battle frame (log287); the first ones back (runtime 1.1.11-1.1.12, 2026-12-13)
 1.1.10 drew right on the console (owner) but slowly. log287 (battle, Phaser 4.2.1): JS ~98 ms per
 frame, 79-87% of it Phaser's render JS. Self time: ContainerWebGLRenderer 9.6%, the uniform
 comparison (WebGLProgramWrapper._processUniformRequest) 8.9%, BatchHandlerQuad.batch 8%, Clamp 3.9%,
@@ -2075,6 +2075,12 @@ classes Phaser 4 no longer has and stay off on it.
 - Desktop, live battle (software GL, so the counts compare JS work, not time): profiler samples
   per 30 s, 5359-5704 with the fast paths off and 3072 on. Phaser's render JS went from 80% of those
   to 51% (~2.7x fewer). Not yet measured on the console.
-- Next, from the profile with them on: nine-slices (the message and menu windows, still Phaser's
-  JS), the per-batch overhead (finalizeTextureCount / getAdditionsByTag / getKey), and the game's
-  one-sprite batch handlers.
+- 1.1.12 adds nine-slices (the message and menu windows: NineSliceWebGLRenderer, ~20% of the JS
+  left in 1.1.11's desktop battle) in C, with Phaser's batch handler, and in containers with the
+  multipliers. Render JS: 42% of 2826 samples per 30 s (51% of ~3000 with 1.1.11). JS samples are
+  now about half of what they are with the fast paths off.
+- Next, from the profile: Phaser 3's non-render fast paths are off on Phaser 4 (fastpath.js:
+  UpdateList.sceneUpdate visiting only animated sprites (441 sprites in a battle's update list,
+  `sceneUpdate` is now 8% of the JS), the event emitter, tweens, text styles). Each needs Phaser
+  4's code checked before it is turned back on. Also the per-batch overhead
+  (finalizeTextureCount / getAdditionsByTag / getKey).

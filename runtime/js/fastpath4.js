@@ -72,7 +72,8 @@
   //    (matrices, rounding, tints) and BatchHandlerQuad.batch (the 28 vertex values) in C, ~20 JS
   //    calls per object. Containers (ContainerWebGLRenderer) in C too, passing their alpha and
   //    scroll factor to such children instead of setting them on the child and back (six calls
-  //    each), and setting them directly on containers in containers. The game's own submitters and batch handlers are called as Phaser calls them.
+  //    each), and setting them directly on containers in containers. Nine-slices (the game's
+  //    windows) in C too. The game's own submitters and batch handlers are called as Phaser calls them.
   const GO = P.GameObjects, C = GO.Components, RNs = W.RenderNodes;
   const SQ = RNs.SubmitterQuad.prototype, BHQ = RNs.BatchHandlerQuad.prototype, RNP = RNs.RenderNode.prototype;
   const TM = GO.Components.TransformMatrix.prototype, CamP = P.Cameras.Scene2D.Camera.prototype;
@@ -94,14 +95,16 @@
     const AS = C.AlphaSingle, ctSetScrollFactor = ContainerP.setScrollFactor;
     // A child's prototype whose alpha corners, setAlpha, setScrollFactor and renderWebGLStep are
     // Phaser's: the native container can pass it the multipliers (1), or, a container's (Phaser's
-    // AlphaSingle and Container.setScrollFactor), set them without calling those (2). src/fastpath4.c
-    // proto_fast.
+    // AlphaSingle and Container.setScrollFactor), set them without calling those (2), or, with
+    // AlphaSingle and ScrollFactor (nine-slices), pass them (3). src/fastpath4.c proto_fast.
     const protoOk = (p) => {
       if (p.renderWebGLStep !== C.RenderSteps.renderWebGLStep) return 0;
       if (corners.every((k, i) => cornerGets[i] && getterOf(p, k) === cornerGets[i]) &&
         p.setAlpha === C.Alpha.setAlpha && p.setScrollFactor === C.ScrollFactor.setScrollFactor) return 1;
       if ((p === ContainerP || ContainerP.isPrototypeOf(p)) && !(corners[0] in p) && getterOf(p, "alpha") === AS.alpha.get &&
         setterOf(p, "alpha") === AS.alpha.set && p.setAlpha === AS.setAlpha && p.setScrollFactor === ctSetScrollFactor) return 2;
+      if (!(corners[0] in p) && getterOf(p, "alpha") === AS.alpha.get && setterOf(p, "alpha") === AS.alpha.set &&
+        p.setAlpha === AS.setAlpha && p.setScrollFactor === C.ScrollFactor.setScrollFactor) return 3;
       return 0;
     };
     const fns = {
@@ -110,7 +113,7 @@
       runBegin: RNP.onRunBegin, runEnd: RNP.onRunEnd, willRender: GOP.willRender, willRound: GOP.willRoundVertices,
       getViewMatrix: CamP.getViewMatrix, addToRenderList: BaseCamP.addToRenderList, spriteRender: GO.Sprite.prototype.renderWebGL,
       imageRender: GO.Image.prototype.renderWebGL, textRender: GO.Text.prototype.renderWebGL, containerJS: ContainerP.renderWebGL,
-      renderStep: C.RenderSteps.renderWebGLStep, protoOk,
+      renderStep: C.RenderSteps.renderWebGLStep, protoOk, nineJS: GO.NineSlice.prototype.renderWebGL,
     };
     // (getTintAppendFloatAlpha has no property names to check: its result is checked instead.)
     const tintOk = W.Utils.getTintAppendFloatAlpha(0x123456, 0.5) === 0x7f123456;
@@ -126,7 +129,8 @@
       [C.Alpha.setAlpha, "5fafc27b", "Alpha.setAlpha"], [cornerGets[0], "e7f8b95a", "Alpha.alphaTopLeft"],
       [C.ScrollFactor.setScrollFactor, "cd8a8a52", "ScrollFactor.setScrollFactor"],
       [AS.setAlpha, "1c6d7117", "AlphaSingle.setAlpha"], [AS.alpha.set, "bf1acdd6", "AlphaSingle.alpha"], [AS.alpha.get, "d8816112", "AlphaSingle.alpha get"],
-      [ctSetScrollFactor, "2c57683c", "Container.setScrollFactor"], [tintOk ? W.Utils.getTintAppendFloatAlpha : null, "811c9dc5", "Utils.getTintAppendFloatAlpha"],
+      [ctSetScrollFactor, "2c57683c", "Container.setScrollFactor"],
+      [fns.nineJS, "477716f7", "NineSliceWebGLRenderer"], [GO.GetCalcMatrix, "d88b99f5", "GetCalcMatrix"], [TM.copyFrom, "9186664b", "TransformMatrix.copyFrom"], [tintOk ? W.Utils.getTintAppendFloatAlpha : null, "811c9dc5", "Utils.getTintAppendFloatAlpha"],
       [TM.copyWithScrollFactorFrom, "422a589f", "TransformMatrix.copyWithScrollFactorFrom"], [TM.multiply, "2b86ece6", "TransformMatrix.multiply"],
       [TM.applyITRS, "e28ec83f", "TransformMatrix.applyITRS"], [TM.setQuad, "97d88441", "TransformMatrix.setQuad"],
       [TM.loadIdentity, "442148", "TransformMatrix.loadIdentity"], [TM.translate, "442148", "TransformMatrix.translate"],
@@ -138,9 +142,10 @@
       const n = N.p4RenderSetup(Object.assign({ renderMask: GOP.constructor.RENDER_MASK !== undefined ? GOP.constructor.RENDER_MASK : GO.GameObject.RENDER_MASK,
         skipCheck: P.BlendModes.SKIP_CHECK }, fns));
       groups[groups.length - 1].swaps.push([SQ, "run", SQ.run, n.run]);
-      // Containers keep the renderer they were made with (in their render steps): the native one,
+      // Containers and nine-slices keep the renderer they were made with (in their render steps): the native one,
       // which runs Phaser's while the fast paths are off.
       ContainerP.renderWebGL = n.container;
+      GO.NineSlice.prototype.renderWebGL = n.nineSlice;
       renderOn = true;
     }
   }
