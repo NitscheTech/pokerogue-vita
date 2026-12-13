@@ -2,10 +2,11 @@
 // Checks the Phaser 4 fast paths (js/fastpath4.js, src/fastpath4.c) against Phaser 4.2.1's own code
 // on a still scene built from what PokeRogue draws: containers (nested, scaled, rotated, with alpha
 // and scroll factors), images and sprites from an atlas (flips, tints, tint modes, rotation, origins,
-// per-corner alpha), text, nine-slices, shapes, and a submitter / single-sprite batch handler pair
-// that sets uniforms (arrays among them) for every sprite, as PokeRogue's field and Pokémon sprites
-// do. scripts/probe_verify_gl4.js records every GL call with the fast paths on and off, frame by
-// frame; the frames must match call for call. Logs "[test] PASS/FAIL" lines and "[test] DONE ...".
+// per-corner alpha), text, nine-slices, shapes, a masked text, a filtered image, and a submitter /
+// single-sprite batch handler pair that sets uniforms (arrays among them) for every sprite, as
+// PokeRogue's field and Pokémon sprites do. scripts/probe_verify_gl4.js records every GL call with
+// the fast paths on and off, two frames each; the frames must match call for call. Logs
+// "[test] PASS/FAIL" lines and "[test] DONE ...".
 import * as Phaser from "./phaser4.js";
 
 // The game's bundle assigns window.Phaser the same way; the runtime patches Phaser the moment it is
@@ -168,6 +169,13 @@ class TestScene extends Phaser.Scene {
     this.add.graphics().fillStyle(0x44aa66, 0.8).fillRect(760, 260, 60, 20);
     this.add.rectangle(760, 380, 50, 16, 0xcc4444, 0.9).setOrigin(0, 0);
     this.add.rectangle(830, 380, 50, 16, 0x44cccc).setStrokeStyle(2, 0xffffff);
+    // Filters: render targets bound and unbound between draws, as the game's summary does (a text
+    // masked by a shape: its scrolling move descriptions) and with a colour matrix.
+    const masked = this.add.text(500, 400, "a masked text that runs past its window", { fontSize: "16px", color: "#ffffff" });
+    const maskShape = this.make.graphics({}, false).fillStyle(0xffffff).fillRect(520, 396, 160, 30);
+    masked.enableFilters().filters.external.addMask(maskShape);
+    const tinted = this.add.image(700, 470, "atlas", "f5").setScale(3);
+    tinted.enableFilters().filters.internal.addColorMatrix().colorMatrix.sepia();
 
     this.cameras.main.setScroll(4, 2);
     this.frames = 0;
@@ -189,7 +197,7 @@ async function probe(game, file, fn, frames) {
   const out = globalThis[fn]();
   const parts = out.split(" | ");
   const bad = parts.filter((p) => !/: identical \(\d+ calls\)$/.test(p) || / \(0 calls\)$/.test(p));
-  report(file, bad.length === 0 && parts.length === frames - 1, bad.length ? bad.join(" | ") : parts[0]);
+  report(file, bad.length === 0 && parts.length === frames - 2, bad.length ? bad.join(" | ") : parts[0]);
 }
 
 async function run() {
@@ -203,7 +211,7 @@ async function run() {
   const rt = globalThis.__rt, fp = rt.fastpath4;
   report("phaser4: runtime saw Phaser " + Phaser.VERSION, rt.phaserMajor === 4);
   const groups = fp ? fp.groups.map((g) => g.name) : [];
-  const expected = ["uniforms", "sprites", "batches"];
+  const expected = ["uniforms", "sprites", "batches", "draws"];
   report("phaser4: fast paths installed", fp && fp.on && expected.every((n) => groups.includes(n)), groups.join(", ") || "none");
   report("phaser4: scene renders frames", game.scene.getScene("test").frames >= 10);
   const gl = game.renderer.gl;
@@ -221,6 +229,8 @@ async function run() {
   const s1 = globalThis.__native.p4RenderStats(), d = {};
   for (const k in s1) d[k] = (s1[k] - s0[k]) / 2;
   report("phaser4: native sprite path used", d.native >= 50 && d.custom >= 12 && d.childFast >= 40 && d.childContainer >= 1 && d.nineSlice >= 4 && d.childSlow >= 1, JSON.stringify(d));
+  // Every draw went through the native drawElements (js/fastpath4.js 5).
+  report("phaser4: draws made natively", d.drawsNative >= 20 && d.drawsJS === 0, JSON.stringify({ native: d.drawsNative, js: d.drawsJS }));
   // Containers in containers get the parent's alpha and scroll factor set for their render and back.
   const rows = game.scene.getScene("test").rows, state = () => JSON.stringify(rows.map((c) => [c.alpha, c.renderFlags, c.scrollFactorX, c.scrollFactorY]));
   const before = state();

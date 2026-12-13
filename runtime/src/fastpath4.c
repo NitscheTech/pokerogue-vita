@@ -1481,6 +1481,598 @@ out:
     return ret;
 }
 
+// ---------------------------------------------------------------- draws
+// WebGLRenderer.drawElements(drawingContext, textures, program, vao, count, offset, topology):
+// DrawingContext.beginDraw (WebGLTextureUnitsWrapper.unbindTexture, then WebGLGlobalWrapper.update
+// of the context's state), WebGLProgramWrapper.bind, WebGLVAOWrapper.bind,
+// WebGLTextureUnitsWrapper.bindUnits and gl.drawElements. Phaser's versions compare ~40 fields of
+// nested state objects through ~30 small functions for each of the 20-30 draws of a battle frame
+// (~26 us of JS per draw on the desktop). These do the same comparisons, copies and GL calls in
+// the same order. GL calls go through the gl object's methods (the runtime's tracking stays the same).
+
+enum {
+    D_state, D_bindings, D_activeTexture, D_arrayBuffer, D_elementArrayBuffer, D_framebuffer, D_program,
+    D_renderbuffer, D_blend, D_enabled, D_color, D_equation, D_func, D_colorClearValue, D_colorWritemask,
+    D_cullFace, D_depthTest, D_scissor, D_enable, D_box, D_stencil, D_clear, D_ref, D_mask, D_op, D_fail,
+    D_zfail, D_zpass, D_writeMask, D_texturing, D_flipY, D_premultiplyAlpha, D_vao, D_viewport, D_renderer,
+    D_gl, D_bufferType, D_webGLBuffer, D_webGLFramebuffer, D_webGLProgram, D_vertexArrayObject, D_texture,
+    D_glWrapper, D_glTextureUnits, D_units, D_maxTextures, D_webGLTexture, D_needsMipmapRegeneration,
+    D_generateMipmap, D_glState, D_uniformRequests, D_each, D__processUniformRequest, D_shaderSetters,
+    D_constants, D_size, D_entries, D_beginDraw, D_update, D_bind, D_bindUnits, D_unbindTexture, D_length,
+    // gl methods (activeTexture, enable... above double as names)
+    D_bindBuffer, D_bindFramebuffer, D_useProgram, D_bindRenderbuffer, D_blendColor, D_disable,
+    D_blendEquationSeparate, D_blendFuncSeparate, D_clearColor, D_colorMask, D_clearStencil, D_stencilFunc,
+    D_stencilOp, D_stencilMask, D_pixelStorei, D_bindVertexArray, D_bindTexture, D_drawElements,
+    D_COUNT
+};
+static const char *const d_names[D_COUNT] = {
+    "state", "bindings", "activeTexture", "arrayBuffer", "elementArrayBuffer", "framebuffer", "program",
+    "renderbuffer", "blend", "enabled", "color", "equation", "func", "colorClearValue", "colorWritemask",
+    "cullFace", "depthTest", "scissor", "enable", "box", "stencil", "clear", "ref", "mask", "op", "fail",
+    "zfail", "zpass", "writeMask", "texturing", "flipY", "premultiplyAlpha", "vao", "viewport", "renderer",
+    "gl", "bufferType", "webGLBuffer", "webGLFramebuffer", "webGLProgram", "vertexArrayObject", "texture",
+    "glWrapper", "glTextureUnits", "units", "maxTextures", "webGLTexture", "needsMipmapRegeneration",
+    "generateMipmap", "glState", "uniformRequests", "each", "_processUniformRequest", "shaderSetters",
+    "constants", "size", "entries", "beginDraw", "update", "bind", "bindUnits", "unbindTexture", "length",
+    "bindBuffer", "bindFramebuffer", "useProgram", "bindRenderbuffer", "blendColor", "disable",
+    "blendEquationSeparate", "blendFuncSeparate", "clearColor", "colorMask", "clearStencil", "stencilFunc",
+    "stencilOp", "stencilMask", "pixelStorei", "bindVertexArray", "bindTexture", "drawElements",
+};
+static JSAtom DA[D_COUNT];
+enum { DF_beginDraw, DF_update, DF_unbindTexture, DF_bindUnits, DF_tuBind, DF_vaoBind, DF_programBind,
+       DF_processRequest, DF_mapEach, DF_COUNT };
+static const char *const df_names[DF_COUNT] = {
+    "beginDraw", "update", "unbindTexture", "bindUnits", "tuBind", "vaoBind", "programBind", "processRequest", "mapEach",
+};
+static JSValue DFN[DF_COUNT];
+static bool d_ready;
+static double st_draws_native, st_draws_js;
+
+// The GL constants Phaser reads from the context (WebGL's values).
+#define K_TEXTURE0 0x84C0
+#define K_ARRAY_BUFFER 0x8892
+#define K_ELEMENT_ARRAY_BUFFER 0x8893
+#define K_FRAMEBUFFER 0x8D40
+#define K_RENDERBUFFER 0x8D41
+#define K_BLEND 0x0BE2
+#define K_CULL_FACE 0x0B44
+#define K_DEPTH_TEST 0x0B71
+#define K_SCISSOR_TEST 0x0C11
+#define K_STENCIL_TEST 0x0B90
+#define K_UNPACK_FLIP_Y_WEBGL 0x9240
+#define K_UNPACK_PREMULTIPLY_ALPHA_WEBGL 0x9241
+#define K_TEXTURE_2D 0x0DE1
+#define K_TRIANGLE_STRIP 0x0005
+#define K_UNSIGNED_SHORT 0x1403
+
+static JSValue dget(JSContext *ctx, JSValueConst o, int a) { return JS_GetProperty(ctx, o, DA[a]); }
+// o[name]() for its effects.
+static int dcall(JSContext *ctx, JSValueConst o, int a) {
+    JSValue f = dget(ctx, o, a);
+    if (JS_IsException(f)) return -1;
+    JSValue r = JS_Call(ctx, f, o, 0, NULL);
+    JS_FreeValue(ctx, f);
+    if (JS_IsException(r)) return -1;
+    JS_FreeValue(ctx, r);
+    return 0;
+}
+
+// gl[name](...args)
+static int glc(JSContext *ctx, JSValueConst gl, int a, int argc, JSValueConst *argv) {
+    JSValue f = JS_GetProperty(ctx, gl, DA[a]);
+    if (JS_IsException(f)) return -1;
+    JSValue r = JS_Call(ctx, f, gl, argc, argv);
+    JS_FreeValue(ctx, f);
+    if (JS_IsException(r)) return -1;
+    JS_FreeValue(ctx, r);
+    return 0;
+}
+static int glc_i(JSContext *ctx, JSValueConst gl, int a, double x) {
+    JSValue v = JS_NewFloat64(ctx, x);
+    return glc(ctx, gl, a, 1, &v);
+}
+static int gl_toggle(JSContext *ctx, JSValueConst gl, double cap, bool on) {
+    JSValue v = JS_NewFloat64(ctx, cap);
+    return glc(ctx, gl, on ? D_enable : D_disable, 1, &v);
+}
+
+// cur[a] !== v: on a difference cur[a] = v. 1 if different, 0 if not, -1 on an exception.
+static int diff_set(JSContext *ctx, JSValueConst cur, int a, JSValueConst v) {
+    JSValue c = dget(ctx, cur, a);
+    if (JS_IsException(c)) return -1;
+    bool d = !JS_IsStrictEqual(ctx, v, c);
+    JS_FreeValue(ctx, c);
+    if (d && JS_SetProperty(ctx, cur, DA[a], JS_DupValue(ctx, v)) < 0) return -1;
+    return d;
+}
+
+// The n parts of v (array indices, or the fields f) against cur[a]'s, as Phaser's `x[0] !== ...
+// || ...`; on a difference cur[a] = a new array (object) of v's parts. The parts go to out (freed by
+// the caller, set even on an exception).
+static int diff_parts(JSContext *ctx, JSValueConst cur, int a, JSValueConst v, int n, const int *f, JSValue *out) {
+    for (int k = 0; k < n; k++) out[k] = JS_UNDEFINED;
+    for (int k = 0; k < n; k++) {
+        out[k] = f ? dget(ctx, v, f[k]) : JS_GetPropertyUint32(ctx, v, (uint32_t)k);
+        if (JS_IsException(out[k])) return -1;
+    }
+    JSValue c = dget(ctx, cur, a);
+    if (JS_IsException(c)) return -1;
+    bool d = false;
+    for (int k = 0; k < n && !d; k++) {
+        JSValue ck = f ? dget(ctx, c, f[k]) : JS_GetPropertyUint32(ctx, c, (uint32_t)k);
+        if (JS_IsException(ck)) { JS_FreeValue(ctx, c); return -1; }
+        d = !JS_IsStrictEqual(ctx, out[k], ck);
+        JS_FreeValue(ctx, ck);
+    }
+    JS_FreeValue(ctx, c);
+    if (!d) return 0;
+    JSValue nv = f ? JS_NewObject(ctx) : JS_NewArray(ctx);
+    if (JS_IsException(nv)) return -1;
+    for (int k = 0; k < n; k++) {
+        int r = f ? JS_SetProperty(ctx, nv, DA[f[k]], JS_DupValue(ctx, out[k]))
+                  : JS_SetPropertyUint32(ctx, nv, (uint32_t)k, JS_DupValue(ctx, out[k]));
+        if (r < 0) { JS_FreeValue(ctx, nv); return -1; }
+    }
+    return JS_SetProperty(ctx, cur, DA[a], nv) < 0 ? -1 : 1;
+}
+
+// One step of an update: s[a] (skipped when undefined, if `opt`), compared with cur[a] and set.
+// Returns 1 to make the GL call, 0 not to, -1 on an exception; *v gets s[a] (freed by the caller).
+static int step_scalar(JSContext *ctx, JSValueConst s, JSValueConst cur, int a, bool force, JSValue *v) {
+    *v = dget(ctx, s, a);
+    if (JS_IsException(*v)) return -1;
+    int d = diff_set(ctx, cur, a, *v);
+    return d < 0 ? -1 : d || force;
+}
+
+static void free_n(JSContext *ctx, JSValue *v, int n) { for (int k = 0; k < n; k++) JS_FreeValue(ctx, v[k]); }
+
+// A step whose value is an array (n) or an object (fields f) and whose GL call takes its parts.
+static int step_parts(JSContext *ctx, JSValueConst s, JSValueConst cur, int a, bool force, int n, const int *f,
+                      JSValueConst gl, int fn) {
+    JSValue v = dget(ctx, s, a);
+    if (JS_IsException(v)) return -1;
+    JSValue parts[4];
+    int d = diff_parts(ctx, cur, a, v, n, f, parts);
+    JS_FreeValue(ctx, v);
+    int rc = d < 0 ? -1 : 0;
+    if (d > 0 || (d == 0 && force)) rc = glc(ctx, gl, fn, n, parts);
+    free_n(ctx, parts, n);
+    return rc;
+}
+
+// A boolean capability (enable/disable) from s[a], as is (blend.enabled, scissor.enable, stencil.enabled).
+static int step_cap(JSContext *ctx, JSValueConst s, JSValueConst cur, int a, bool force, JSValueConst gl, double cap) {
+    JSValue v;
+    int d = step_scalar(ctx, s, cur, a, force, &v);
+    int rc = d < 0 ? -1 : 0;
+    if (d > 0) rc = gl_toggle(ctx, gl, cap, JS_ToBool(ctx, v));
+    JS_FreeValue(ctx, v);
+    return rc;
+}
+
+// s[a] !== undefined (Phaser's tests before each sub-update). 1, 0, -1.
+static int has(JSContext *ctx, JSValueConst s, int a) {
+    JSValue v = dget(ctx, s, a);
+    if (JS_IsException(v)) return -1;
+    bool u = JS_IsUndefined(v);
+    JS_FreeValue(ctx, v);
+    return !u;
+}
+
+// updateVAO(state, force): state.vao against cur.vao.
+static int upd_vao(JSContext *ctx, JSValueConst s, JSValueConst cur, bool force, JSValueConst gl) {
+    JSValue v;
+    int d = step_scalar(ctx, s, cur, D_vao, force, &v);
+    int rc = d < 0 ? -1 : 0;
+    if (d > 0) {
+        JSValue arg = JS_ToBool(ctx, v) ? dget(ctx, v, D_vertexArrayObject) : JS_NULL;
+        rc = JS_IsException(arg) ? -1 : glc(ctx, gl, D_bindVertexArray, 1, &arg);
+        JS_FreeValue(ctx, arg);
+    }
+    JS_FreeValue(ctx, v);
+    return rc;
+}
+
+// updateBindingsActiveTexture with the unit as a number (bindings: s's, cur: the wrapper's).
+static int upd_active(JSContext *ctx, JSValueConst sb, JSValueConst cb, bool force, JSValueConst gl) {
+    JSValue v;
+    int d = step_scalar(ctx, sb, cb, D_activeTexture, force, &v);
+    int rc = d < 0 ? -1 : 0;
+    if (d > 0) {
+        double u;
+        rc = JS_ToFloat64(ctx, &u, v) ? -1 : glc_i(ctx, gl, D_activeTexture, K_TEXTURE0 + u);
+    }
+    JS_FreeValue(ctx, v);
+    return rc;
+}
+
+// updateBindingsArrayBuffer / ElementArrayBuffer.
+static int upd_buffer(JSContext *ctx, JSValueConst sb, JSValueConst cb, int a, double target, const char *what,
+                      bool force, JSValueConst gl) {
+    JSValue v = dget(ctx, sb, a);
+    if (JS_IsException(v)) return -1;
+    int rc = 0;
+    if (!JS_IsNull(v)) {
+        JSValue t = dget(ctx, v, D_bufferType);
+        if (JS_IsException(t)) rc = -1;
+        else {
+            double tv;
+            bool num = is_num(t, &tv);
+            if (!num || tv != target) rc = -1, JS_ThrowPlainError(ctx, "Invalid buffer type for %s", what);
+        }
+        JS_FreeValue(ctx, t);
+    }
+    if (!rc) {
+        int d = diff_set(ctx, cb, a, v);
+        if (d < 0) rc = -1;
+        else if (d || force) {
+            JSValue args[2] = {JS_NewFloat64(ctx, target), JS_ToBool(ctx, v) ? dget(ctx, v, D_webGLBuffer) : JS_NULL};
+            rc = JS_IsException(args[1]) ? -1 : glc(ctx, gl, D_bindBuffer, 2, args);
+            JS_FreeValue(ctx, args[1]);
+        }
+    }
+    JS_FreeValue(ctx, v);
+    return rc;
+}
+
+// updateBindingsFramebuffer / Program / Renderbuffer: an object whose field (or itself) is bound.
+static int upd_bind_obj(JSContext *ctx, JSValueConst sb, JSValueConst cb, int a, int field, double target,
+                        int fn, bool force, JSValueConst gl) {
+    JSValue v;
+    int d = step_scalar(ctx, sb, cb, a, force, &v);
+    int rc = d < 0 ? -1 : 0;
+    if (d > 0) {
+        JSValue o = !JS_ToBool(ctx, v) ? JS_NULL : field >= 0 ? dget(ctx, v, field) : JS_DupValue(ctx, v);
+        if (JS_IsException(o)) rc = -1;
+        else if (target >= 0) {
+            JSValue args[2] = {JS_NewFloat64(ctx, target), o};
+            rc = glc(ctx, gl, fn, 2, args);
+        } else rc = glc(ctx, gl, fn, 1, &o);
+        JS_FreeValue(ctx, o);
+    }
+    JS_FreeValue(ctx, v);
+    return rc;
+}
+
+#define TRY(x) do { if ((x) < 0) goto fail; } while (0)
+
+// WebGLGlobalWrapper.update(state, force, vaoLast) of wrapper gw.
+static int gw_update(JSContext *ctx, JSValueConst gw, JSValueConst state_in, bool force, bool vao_last) {
+    int rc = -1;
+    JSValue cur = JS_UNDEFINED, renderer = JS_UNDEFINED, gl = JS_UNDEFINED, s = JS_UNDEFINED;
+    JSValue sub = JS_UNDEFINED, csub = JS_UNDEFINED;
+    cur = dget(ctx, gw, D_state);
+    if (JS_IsException(cur)) goto fail;
+    if (JS_IsUndefined(state_in)) {
+        if (!force) { rc = 0; goto fail; }
+        s = JS_DupValue(ctx, cur);
+    } else s = JS_DupValue(ctx, state_in);
+    renderer = dget(ctx, gw, D_renderer);
+    if (JS_IsException(renderer)) goto fail;
+    gl = dget(ctx, renderer, D_gl);
+    if (JS_IsException(gl)) goto fail;
+    int h;
+    if (!vao_last) {
+        TRY(h = has(ctx, s, D_vao));
+        if (h) TRY(upd_vao(ctx, s, cur, force, gl));
+    }
+    TRY(h = has(ctx, s, D_bindings));
+    if (h) {
+        sub = dget(ctx, s, D_bindings);
+        csub = JS_IsException(sub) ? JS_EXCEPTION : dget(ctx, cur, D_bindings);
+        if (JS_IsException(sub) || JS_IsException(csub)) goto fail;
+        TRY(h = has(ctx, sub, D_activeTexture));
+        if (h) TRY(upd_active(ctx, sub, csub, force, gl));
+        TRY(h = has(ctx, sub, D_arrayBuffer));
+        if (h) TRY(upd_buffer(ctx, sub, csub, D_arrayBuffer, K_ARRAY_BUFFER, "ARRAY_BUFFER", force, gl));
+        TRY(h = has(ctx, sub, D_elementArrayBuffer));
+        if (h) TRY(upd_buffer(ctx, sub, csub, D_elementArrayBuffer, K_ELEMENT_ARRAY_BUFFER, "ELEMENT_ARRAY_BUFFER", force, gl));
+        TRY(h = has(ctx, sub, D_framebuffer));
+        if (h) TRY(upd_bind_obj(ctx, sub, csub, D_framebuffer, D_webGLFramebuffer, K_FRAMEBUFFER, D_bindFramebuffer, force, gl));
+        TRY(h = has(ctx, sub, D_program));
+        if (h) TRY(upd_bind_obj(ctx, sub, csub, D_program, D_webGLProgram, -1, D_useProgram, force, gl));
+        TRY(h = has(ctx, sub, D_renderbuffer));
+        if (h) TRY(upd_bind_obj(ctx, sub, csub, D_renderbuffer, -1, K_RENDERBUFFER, D_bindRenderbuffer, force, gl));
+        JS_FreeValue(ctx, sub), JS_FreeValue(ctx, csub);
+        sub = csub = JS_UNDEFINED;
+    }
+    TRY(h = has(ctx, s, D_blend));
+    if (h) {
+        sub = dget(ctx, s, D_blend);
+        csub = JS_IsException(sub) ? JS_EXCEPTION : dget(ctx, cur, D_blend);
+        if (JS_IsException(sub) || JS_IsException(csub)) goto fail;
+        TRY(h = has(ctx, sub, D_enabled));
+        if (h) TRY(step_cap(ctx, sub, csub, D_enabled, force, gl, K_BLEND));
+        TRY(h = has(ctx, sub, D_color));
+        if (h) TRY(step_parts(ctx, sub, csub, D_color, force, 4, NULL, gl, D_blendColor));
+        TRY(h = has(ctx, sub, D_equation));
+        if (h) TRY(step_parts(ctx, sub, csub, D_equation, force, 2, NULL, gl, D_blendEquationSeparate));
+        TRY(h = has(ctx, sub, D_func));
+        if (h) TRY(step_parts(ctx, sub, csub, D_func, force, 4, NULL, gl, D_blendFuncSeparate));
+        JS_FreeValue(ctx, sub), JS_FreeValue(ctx, csub);
+        sub = csub = JS_UNDEFINED;
+    }
+    TRY(h = has(ctx, s, D_colorClearValue));
+    if (h) TRY(step_parts(ctx, s, cur, D_colorClearValue, force, 4, NULL, gl, D_clearColor));
+    TRY(h = has(ctx, s, D_colorWritemask));
+    if (h) TRY(step_parts(ctx, s, cur, D_colorWritemask, force, 4, NULL, gl, D_colorMask));
+    static const int caps[2][2] = {{D_cullFace, K_CULL_FACE}, {D_depthTest, K_DEPTH_TEST}};
+    for (int k = 0; k < 2; k++) { // !!state.x
+        TRY(h = has(ctx, s, caps[k][0]));
+        if (!h) continue;
+        JSValue v = dget(ctx, s, caps[k][0]);
+        if (JS_IsException(v)) goto fail;
+        bool on = JS_ToBool(ctx, v);
+        JS_FreeValue(ctx, v);
+        int d = diff_set(ctx, cur, caps[k][0], JS_NewBool(ctx, on));
+        TRY(d);
+        if (d || force) TRY(gl_toggle(ctx, gl, caps[k][1], on));
+    }
+    TRY(h = has(ctx, s, D_scissor));
+    if (h) {
+        sub = dget(ctx, s, D_scissor);
+        csub = JS_IsException(sub) ? JS_EXCEPTION : dget(ctx, cur, D_scissor);
+        if (JS_IsException(sub) || JS_IsException(csub)) goto fail;
+        TRY(h = has(ctx, sub, D_enable));
+        if (h) TRY(step_cap(ctx, sub, csub, D_enable, force, gl, K_SCISSOR_TEST));
+        TRY(h = has(ctx, sub, D_box));
+        if (h) TRY(step_parts(ctx, sub, csub, D_box, force, 4, NULL, gl, D_scissor));
+        JS_FreeValue(ctx, sub), JS_FreeValue(ctx, csub);
+        sub = csub = JS_UNDEFINED;
+    }
+    TRY(h = has(ctx, s, D_stencil));
+    if (h) {
+        static const int func_f[3] = {D_func, D_ref, D_mask}, op_f[3] = {D_fail, D_zfail, D_zpass};
+        sub = dget(ctx, s, D_stencil);
+        csub = JS_IsException(sub) ? JS_EXCEPTION : dget(ctx, cur, D_stencil);
+        if (JS_IsException(sub) || JS_IsException(csub)) goto fail;
+        JSValue v;
+        TRY(h = has(ctx, sub, D_clear));
+        if (h) {
+            int d = step_scalar(ctx, sub, csub, D_clear, force, &v);
+            int r = d > 0 ? glc(ctx, gl, D_clearStencil, 1, &v) : d;
+            JS_FreeValue(ctx, v);
+            TRY(r);
+        }
+        TRY(h = has(ctx, sub, D_enabled));
+        if (h) TRY(step_cap(ctx, sub, csub, D_enabled, force, gl, K_STENCIL_TEST));
+        TRY(h = has(ctx, sub, D_func));
+        if (h) TRY(step_parts(ctx, sub, csub, D_func, force, 3, func_f, gl, D_stencilFunc));
+        TRY(h = has(ctx, sub, D_op));
+        if (h) TRY(step_parts(ctx, sub, csub, D_op, force, 3, op_f, gl, D_stencilOp));
+        TRY(h = has(ctx, sub, D_writeMask));
+        if (h) {
+            int d = step_scalar(ctx, sub, csub, D_writeMask, force, &v);
+            int r = d > 0 ? glc(ctx, gl, D_stencilMask, 1, &v) : d;
+            JS_FreeValue(ctx, v);
+            TRY(r);
+        }
+        JS_FreeValue(ctx, sub), JS_FreeValue(ctx, csub);
+        sub = csub = JS_UNDEFINED;
+    }
+    TRY(h = has(ctx, s, D_texturing));
+    if (h) {
+        sub = dget(ctx, s, D_texturing);
+        csub = JS_IsException(sub) ? JS_EXCEPTION : dget(ctx, cur, D_texturing);
+        if (JS_IsException(sub) || JS_IsException(csub)) goto fail;
+        static const int tex_f[2][2] = {{D_flipY, K_UNPACK_FLIP_Y_WEBGL}, {D_premultiplyAlpha, K_UNPACK_PREMULTIPLY_ALPHA_WEBGL}};
+        for (int k = 0; k < 2; k++) {
+            TRY(h = has(ctx, sub, tex_f[k][0]));
+            if (!h) continue;
+            JSValue v;
+            int d = step_scalar(ctx, sub, csub, tex_f[k][0], force, &v);
+            int r = d;
+            if (d > 0) {
+                JSValue args[2] = {JS_NewFloat64(ctx, tex_f[k][1]), v};
+                r = glc(ctx, gl, D_pixelStorei, 2, args);
+            }
+            JS_FreeValue(ctx, v);
+            TRY(r);
+        }
+        JS_FreeValue(ctx, sub), JS_FreeValue(ctx, csub);
+        sub = csub = JS_UNDEFINED;
+    }
+    TRY(h = has(ctx, s, D_viewport));
+    if (h) TRY(step_parts(ctx, s, cur, D_viewport, force, 4, NULL, gl, D_viewport));
+    if (vao_last) {
+        TRY(h = has(ctx, s, D_vao));
+        if (h) TRY(upd_vao(ctx, s, cur, force, gl));
+    }
+    rc = 0;
+fail:
+    JS_FreeValue(ctx, sub);
+    JS_FreeValue(ctx, csub);
+    JS_FreeValue(ctx, s);
+    JS_FreeValue(ctx, gl);
+    JS_FreeValue(ctx, renderer);
+    JS_FreeValue(ctx, cur);
+    return rc;
+}
+
+// WebGLTextureUnitsWrapper.bind(texture, unit, force, false) of wrapper tu (gw: the renderer's
+// glWrapper, gl: its context, units: tu.units).
+static int tu_bind(JSContext *ctx, JSValueConst gw, JSValueConst gl, JSValueConst units, JSValueConst texture,
+                   uint32_t unit, bool force) {
+    JSValue u = JS_GetPropertyUint32(ctx, units, unit);
+    if (JS_IsException(u)) return -1;
+    bool needs = !JS_IsStrictEqual(ctx, u, texture);
+    JS_FreeValue(ctx, u);
+    if (force || needs) { // updateBindingsActiveTexture({ bindings: { activeTexture: unit } }, force)
+        JSValue cur = dget(ctx, gw, D_state);
+        JSValue cb = JS_IsException(cur) ? JS_EXCEPTION : dget(ctx, cur, D_bindings);
+        JS_FreeValue(ctx, cur);
+        if (JS_IsException(cb)) return -1;
+        int d = diff_set(ctx, cb, D_activeTexture, JS_NewInt32(ctx, (int32_t)unit));
+        JS_FreeValue(ctx, cb);
+        if (d < 0 || ((d || force) && glc_i(ctx, gl, D_activeTexture, K_TEXTURE0 + (double)unit))) return -1;
+    }
+    if (!needs && !force) return 0;
+    if (JS_SetPropertyUint32(ctx, units, unit, JS_DupValue(ctx, texture)) < 0) return -1;
+    bool t = JS_ToBool(ctx, texture);
+    JSValue args[2] = {JS_NewFloat64(ctx, K_TEXTURE_2D), t ? dget(ctx, texture, D_webGLTexture) : JS_NULL};
+    int rc = JS_IsException(args[1]) ? -1 : glc(ctx, gl, D_bindTexture, 2, args);
+    JS_FreeValue(ctx, args[1]);
+    if (rc || !t) return rc;
+    JSValue regen = dget(ctx, texture, D_needsMipmapRegeneration);
+    if (JS_IsException(regen)) return -1;
+    bool r = JS_ToBool(ctx, regen);
+    JS_FreeValue(ctx, regen);
+    return r ? dcall(ctx, texture, D_generateMipmap) : 0;
+}
+
+// unbindTexture(texture): every unit holding it, from the last.
+static int tu_unbind(JSContext *ctx, JSValueConst gw, JSValueConst gl, JSValueConst units, JSValueConst texture) {
+    JSValue lv = dget(ctx, units, D_length);
+    double len;
+    if (JS_IsException(lv) || JS_ToFloat64(ctx, &len, lv)) { JS_FreeValue(ctx, lv); return -1; }
+    JS_FreeValue(ctx, lv);
+    for (int64_t i = (int64_t)len - 1; i >= 0; i--) {
+        JSValue u = JS_GetPropertyUint32(ctx, units, (uint32_t)i);
+        if (JS_IsException(u)) return -1;
+        bool same = JS_IsStrictEqual(ctx, u, texture);
+        JS_FreeValue(ctx, u);
+        if (same && tu_bind(ctx, gw, gl, units, JS_NULL, (uint32_t)i, true)) return -1;
+    }
+    return 0;
+}
+
+static bool is_fn(JSContext *ctx, JSValueConst o, int a, int f) {
+    JSValue v = dget(ctx, o, a);
+    bool same = same_fn(v, DFN[f]);
+    JS_FreeValue(ctx, v);
+    return same;
+}
+
+// p4Draw(renderer, drawingContext, textures, program, vao, count, offset, topology) -> true, or
+// false without doing anything when one of the functions it mirrors isn't Phaser's (the caller then
+// runs Phaser's drawElements).
+static JSValue js_p4_draw(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 8 || !d_ready) return JS_FALSE;
+    JSValueConst renderer = argv[0], dctx = argv[1], textures = argv[2], program = argv[3], vao = argv[4];
+    JSValue gw = dget(ctx, renderer, D_glWrapper), tu = dget(ctx, renderer, D_glTextureUnits), dr = dget(ctx, dctx, D_renderer);
+    JSValue gl = JS_UNDEFINED, units = JS_UNDEFINED, dtex = JS_UNDEFINED, dstate = JS_UNDEFINED;
+    JSValue result = JS_EXCEPTION;
+    if (JS_IsException(gw) || JS_IsException(tu) || JS_IsException(dr)) goto out;
+    if (!same_obj(dr, renderer) || !is_fn(ctx, dctx, D_beginDraw, DF_beginDraw) || !is_fn(ctx, gw, D_update, DF_update) ||
+        !is_fn(ctx, tu, D_unbindTexture, DF_unbindTexture) || !is_fn(ctx, tu, D_bindUnits, DF_bindUnits) ||
+        !is_fn(ctx, tu, D_bind, DF_tuBind)) {
+        st_draws_js++;
+        result = JS_FALSE;
+        goto out;
+    }
+    gl = dget(ctx, renderer, D_gl);
+    units = JS_IsException(gl) ? JS_EXCEPTION : dget(ctx, tu, D_units);
+    if (JS_IsException(units)) goto out;
+    // drawingContext.beginDraw()
+    dtex = dget(ctx, dctx, D_texture);
+    if (JS_IsException(dtex)) goto out;
+    if (JS_ToBool(ctx, dtex) && tu_unbind(ctx, gw, gl, units, dtex)) goto out;
+    dstate = dget(ctx, dctx, D_state);
+    if (JS_IsException(dstate) || gw_update(ctx, gw, dstate, false, false)) goto out;
+    // program.bind(): js/fastpath4.js's (glWrapper.updateBindingsProgram(glState), then the requests)
+    if (is_fn(ctx, program, D_bind, DF_programBind) && is_fn(ctx, program, D__processUniformRequest, DF_processRequest)) {
+        JSValue req = dget(ctx, program, D_uniformRequests);
+        if (JS_IsException(req)) goto out;
+        if (!is_fn(ctx, req, D_each, DF_mapEach)) {
+            JS_FreeValue(ctx, req);
+            if (dcall(ctx, program, D_bind)) goto out;
+        } else {
+            int rc = -1;
+            JSValue pr = dget(ctx, program, D_renderer), pgw = JS_UNDEFINED, gs = JS_UNDEFINED, gsb = JS_UNDEFINED;
+            JSValue cur = JS_UNDEFINED, cb = JS_UNDEFINED, pgl = JS_UNDEFINED, ss = JS_UNDEFINED, k = JS_UNDEFINED, ents = JS_UNDEFINED;
+            if (JS_IsException(pr)) goto prog_out;
+            pgw = dget(ctx, pr, D_glWrapper);
+            gs = JS_IsException(pgw) ? JS_EXCEPTION : dget(ctx, program, D_glState);
+            gsb = JS_IsException(gs) ? JS_EXCEPTION : dget(ctx, gs, D_bindings);
+            cur = JS_IsException(gsb) ? JS_EXCEPTION : dget(ctx, pgw, D_state);
+            cb = JS_IsException(cur) ? JS_EXCEPTION : dget(ctx, cur, D_bindings);
+            pgl = JS_IsException(cb) ? JS_EXCEPTION : dget(ctx, pr, D_gl);
+            if (JS_IsException(pgl)) goto prog_out;
+            if (upd_bind_obj(ctx, gsb, cb, D_program, D_webGLProgram, -1, D_useProgram, false, pgl)) goto prog_out;
+            ss = dget(ctx, pr, D_shaderSetters);
+            k = JS_IsException(ss) ? JS_EXCEPTION : dget(ctx, ss, D_constants);
+            ents = JS_IsException(k) ? JS_EXCEPTION : dget(ctx, req, D_entries);
+            if (JS_IsException(ents)) goto prog_out;
+            JSValue args[4] = {JS_DupValue(ctx, program), ents, pgl, k};
+            JSValue r = js_p4_bind_uniforms(ctx, JS_UNDEFINED, 4, args);
+            JS_FreeValue(ctx, args[0]);
+            if (JS_IsException(r)) goto prog_out;
+            if (JS_SetProperty(ctx, req, DA[D_size], JS_NewInt32(ctx, 0)) < 0) goto prog_out;
+            rc = 0;
+        prog_out:
+            JS_FreeValue(ctx, ents), JS_FreeValue(ctx, k), JS_FreeValue(ctx, ss), JS_FreeValue(ctx, pgl);
+            JS_FreeValue(ctx, cb), JS_FreeValue(ctx, cur), JS_FreeValue(ctx, gsb), JS_FreeValue(ctx, gs);
+            JS_FreeValue(ctx, pgw), JS_FreeValue(ctx, pr), JS_FreeValue(ctx, req);
+            if (rc) goto out;
+        }
+    } else if (dcall(ctx, program, D_bind)) goto out;
+    // vao.bind(): glWrapper.updateVAO(glState)
+    if (is_fn(ctx, vao, D_bind, DF_vaoBind)) {
+        JSValue vr = dget(ctx, vao, D_renderer);
+        JSValue vgw = JS_IsException(vr) ? JS_EXCEPTION : dget(ctx, vr, D_glWrapper);
+        JSValue vcur = JS_IsException(vgw) ? JS_EXCEPTION : dget(ctx, vgw, D_state);
+        JSValue vgl = JS_IsException(vcur) ? JS_EXCEPTION : dget(ctx, vr, D_gl);
+        JSValue gs = JS_IsException(vgl) ? JS_EXCEPTION : dget(ctx, vao, D_glState);
+        int rc = JS_IsException(gs) ? -1 : upd_vao(ctx, gs, vcur, false, vgl);
+        JS_FreeValue(ctx, gs), JS_FreeValue(ctx, vgl), JS_FreeValue(ctx, vcur), JS_FreeValue(ctx, vgw), JS_FreeValue(ctx, vr);
+        if (rc) goto out;
+    } else if (dcall(ctx, vao, D_bind)) goto out;
+    // glTextureUnits.bindUnits(textures)
+    {
+        JSValue lv = dget(ctx, textures, D_length), mv = dget(ctx, renderer, D_maxTextures);
+        double len, max;
+        int bad = JS_IsException(lv) || JS_IsException(mv) || JS_ToFloat64(ctx, &len, lv) || JS_ToFloat64(ctx, &max, mv);
+        JS_FreeValue(ctx, lv), JS_FreeValue(ctx, mv);
+        if (bad) goto out;
+        double n = len < max ? len : max;
+        for (int64_t i = (int64_t)n - 1; i >= 0; i--) {
+            JSValue t = JS_GetPropertyUint32(ctx, textures, (uint32_t)i);
+            if (JS_IsException(t)) goto out;
+            int rc = JS_IsUndefined(t) ? 0 : tu_bind(ctx, gw, gl, units, t, (uint32_t)i, false);
+            JS_FreeValue(ctx, t);
+            if (rc) goto out;
+        }
+    }
+    {   // gl.drawElements(topology || gl.TRIANGLE_STRIP, count, gl.UNSIGNED_SHORT, offset)
+        JSValue args[4] = {JS_ToBool(ctx, argv[7]) ? JS_DupValue(ctx, argv[7]) : JS_NewInt32(ctx, K_TRIANGLE_STRIP),
+                           JS_DupValue(ctx, argv[5]), JS_NewInt32(ctx, K_UNSIGNED_SHORT), JS_DupValue(ctx, argv[6])};
+        int rc = glc(ctx, gl, D_drawElements, 4, args);
+        free_n(ctx, args, 4);
+        if (rc) goto out;
+    }
+    st_draws_native++;
+    result = JS_TRUE;
+out:
+    JS_FreeValue(ctx, dstate);
+    JS_FreeValue(ctx, dtex);
+    JS_FreeValue(ctx, units);
+    JS_FreeValue(ctx, gl);
+    JS_FreeValue(ctx, dr);
+    JS_FreeValue(ctx, tu);
+    JS_FreeValue(ctx, gw);
+    return result;
+}
+
+// p4DrawSetup({beginDraw, update, unbindTexture, bindUnits, tuBind, vaoBind, programBind,
+// processRequest, mapEach}): Phaser's functions (programBind: js/fastpath4.js's), once.
+static JSValue js_p4_draw_setup(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (d_ready) return JS_ThrowTypeError(ctx, "p4DrawSetup: once");
+    if (argc < 1 || !JS_IsObject(argv[0])) return JS_ThrowTypeError(ctx, "p4DrawSetup: options");
+    for (int i = 0; i < DF_COUNT; i++) {
+        DFN[i] = JS_GetPropertyStr(ctx, argv[0], df_names[i]);
+        if (!JS_IsFunction(ctx, DFN[i])) {
+            for (int k = 0; k <= i; k++) JS_FreeValue(ctx, DFN[k]), DFN[k] = JS_UNDEFINED;
+            return JS_ThrowTypeError(ctx, "p4DrawSetup: %s is not a function", df_names[i]);
+        }
+    }
+    for (int i = 0; i < D_COUNT; i++) DA[i] = JS_NewAtom(ctx, d_names[i]);
+    d_ready = true;
+    return JS_UNDEFINED;
+}
+
 static JSValue js_p4_render_stats(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val, (void)argc, (void)argv;
     JSValue o = JS_NewObject(ctx);
@@ -1491,6 +2083,8 @@ static JSValue js_p4_render_stats(JSContext *ctx, JSValueConst this_val, int arg
     JS_SetPropertyStr(ctx, o, "childContainer", JS_NewFloat64(ctx, st_child_ct));
     JS_SetPropertyStr(ctx, o, "childSlow", JS_NewFloat64(ctx, st_child_slow));
     JS_SetPropertyStr(ctx, o, "runJS", JS_NewFloat64(ctx, st_run_js));
+    JS_SetPropertyStr(ctx, o, "drawsNative", JS_NewFloat64(ctx, st_draws_native));
+    JS_SetPropertyStr(ctx, o, "drawsJS", JS_NewFloat64(ctx, st_draws_js));
     return o;
 }
 
@@ -1539,5 +2133,7 @@ void fastpath4_register(JSContext *ctx, JSValue native) {
     JS_SetPropertyStr(ctx, native, "p4ApplyUniforms", JS_NewCFunction(ctx, js_p4_apply_uniforms, "p4ApplyUniforms", 3));
     JS_SetPropertyStr(ctx, native, "p4RenderSetup", JS_NewCFunction(ctx, js_p4_render_setup, "p4RenderSetup", 1));
     JS_SetPropertyStr(ctx, native, "p4RenderEnable", JS_NewCFunction(ctx, js_p4_render_enable, "p4RenderEnable", 1));
+    JS_SetPropertyStr(ctx, native, "p4DrawSetup", JS_NewCFunction(ctx, js_p4_draw_setup, "p4DrawSetup", 1));
+    JS_SetPropertyStr(ctx, native, "p4Draw", JS_NewCFunction(ctx, js_p4_draw, "p4Draw", 8));
     JS_SetPropertyStr(ctx, native, "p4RenderStats", JS_NewCFunction(ctx, js_p4_render_stats, "p4RenderStats", 0));
 }

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Phaser 4: checks js/fastpath4.js against Phaser's own code by recording every GL call the game
 // makes (arguments, buffer uploads byte for byte, uniform values) while the fast paths are switched
-// on and off frame by frame. On a still screen each frame must make the same calls as the next.
+// on and off, two frames each. On a still screen each frame must make the same calls as the frame two
+// later, which has the other setting: Phaser's DrawingContextPool hands out same-size render targets
+// from a stack, so the scene's masks and filters swap their two targets every frame.
 // Run: scripts/drive.sh "evalfile scripts/probe_verify_gl4.js", wait ~12 frames, then "eval __vf4()".
 // Optional: globalThis.__vf4Frames = n (default 8) before arming.
 (() => {
@@ -50,7 +52,7 @@
     if (cur) frames.push(cur);
     if (n >= want) { cur = null; return; }
     cur = [];
-    fp.set(n % 2 === 0);
+    fp.set(n % 4 < 2);
     n++;
   };
   game.events.on("prerender", onPre);
@@ -60,9 +62,9 @@
     fp.set(wasOn);
     if (frames.length < 4) return "only " + frames.length + " frames recorded";
     const out = [];
-    for (let i = 0; i + 1 < frames.length; i++) {
-      const a = frames[i], b = frames[i + 1];
-      const tag = "frames " + i + (i % 2 ? " (Phaser)" : " (fast)") + "/" + (i + 1);
+    for (let i = 0; i + 2 < frames.length; i++) {
+      const a = frames[i], b = frames[i + 2];
+      const tag = "frames " + i + (i % 4 < 2 ? " (fast)" : " (Phaser)") + "/" + (i + 2);
       let j = 0;
       while (j < a.length && j < b.length && a[j] === b[j]) j++;
       if (j === a.length && j === b.length) { out.push(tag + ": identical (" + a.length + " calls)"); continue; }

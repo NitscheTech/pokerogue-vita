@@ -2168,3 +2168,27 @@ first creation of programs (Phaser's DeepCopy and createVAO on a getCurrentProgr
   320x180 target, which is never halved); Phaser's STANDARD 4-texture shader is the biggest GPU
   cost in UI-heavy frames (up to 45 ms in 29 draws). The 5-6 s stalls are at game start and
   return to the title (i18n translation in `setup`, `reset` destroying objects), not in battle.
+
+### Phaser 4's draw call in C (runtime 1.1.15, 2026-12-13)
+- Desktop timing of a battle (1.1.14, game step and render pieces wrapped with the runtime's clock;
+  wrapping the functions the native submitter checks by identity sends it back to JS, so those were
+  left alone): the render is ~2.6 ms per frame, of which Phaser's flush machinery is ~1 ms of JS.
+  Each of the 20-30 `WebGLRenderer.drawElements` calls per frame spent ~26 µs in JS before the
+  draw: `WebGLGlobalWrapper.update` of the drawing context's state (~40 fields compared through ~30
+  small functions, new arrays on each change), the program bind, the VAO bind and the texture units.
+- 1.1.15, js/fastpath4.js group 5 ("draws"): `drawElements` in C (src/fastpath4.c `p4Draw`): the
+  same comparisons, copies into the wrapper's state and GL calls in the same order, made through
+  the gl object, with group 1's uniform upload when the program's bind is that group's. When the
+  drawing context's, wrapper's, texture units' or VAO's functions aren't Phaser's (replaced or
+  wrapped), the draw runs Phaser's code. Installed only while all 37 functions it follows have
+  their expected shape; `updateVAO` has two (Phaser's build and the game's bundle, which folds its
+  if/else into one call).
+- Desktop, same battle, the group switched every 300 frames: JS per draw (drawElements minus
+  gl.drawElements) 15-18 µs with it, 24-30 µs without; ~0.2-0.25 ms per frame out of a ~3 ms
+  render. What remains is mostly the GL calls themselves (uniforms, texture binds).
+- tests/phaser4: the scene now has a text with an external Mask filter (the summary's move
+  descriptions) and an image with a colour matrix filter, so render targets are bound and unbound
+  between draws. Phaser's DrawingContextPool hands out same-size targets from a stack, so those
+  swap every frame: the GL-call probe now switches the fast paths two frames at a time and
+  compares each frame with the one two later (same targets, the other setting). Identical; a C
+  update that forces the viewport call fails it.

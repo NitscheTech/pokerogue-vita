@@ -13,6 +13,7 @@
 // 2. Images, sprites, texts, containers and nine-slices in C (see below).
 // 3. Batch flushes: the texture count and the program lookup remembered (1.1.13).
 // 4. The update list: only sprites with a playing animation visited (Phaser 3.90's fast path 3).
+// 5. Draws: WebGLRenderer.drawElements (GL state, program, VAO, texture units) in C (1.1.15).
 //
 // localStorage PKR_FASTPATH=0 turns all of them off (as for Phaser 3), PKR_FP4_<name>=0 one of them.
 (function (g) {
@@ -33,11 +34,12 @@
   rt.fpShape = shape; // tests and probes
 
   const groups = []; // { name, swaps: [[object, key, phaser's, fast]] }
-  // checks: [[function, expected shape, label]]
+  // checks: [[function, expected shape ("a|b": either, e.g. as published and as the game's bundler
+  // folds it), label]]
   function offer(name, checks, swaps) {
     let off = false;
     try { off = g.localStorage.getItem("PKR_FP4_" + name) === "0"; } catch (e) { /* keep */ }
-    const changed = checks.filter(([f, want]) => shape(f) !== want);
+    const changed = checks.filter(([f, want]) => !want.split("|").includes(shape(f)));
     if (changed.length) {
       N.log("[fastpath4] " + name + ": Phaser's code changed (" + changed.map(([f, , l]) => l + " " + shape(f)).join(", ") + "); its own code runs");
       return;
@@ -49,6 +51,7 @@
   // 1. Uniforms.
   const WPW = W.Wrappers.WebGLProgramWrapper.prototype, PMP = W.ProgramManager.prototype;
   const MapP = P.Structs.Map.prototype;
+  let fastBind = function notInstalled() {}; // group 5 binds programs in C when this is the bind
   if (N.p4BindUniforms) {
     const processRequest = WPW._processUniformRequest, wpwSetUniform = WPW.setUniform;
     const bindJS = WPW.bind, applyJS = PMP.applyUniforms;
@@ -69,6 +72,7 @@
       [wpwSetUniform, "c10efb3", "WebGLProgramWrapper.setUniform"], [applyJS, "26ac88e8", "ProgramManager.applyUniforms"],
       [MapP.each, "82392df7", "Map.each"], [MapP.set, "36180364", "Map.set"], [MapP.has, "19b802a2", "Map.has"], [MapP.clear, "fb63b408", "Map.clear"],
     ], [[WPW, "bind", bind], [PMP, "applyUniforms", applyUniforms]]);
+    fastBind = bind;
   }
 
   // 2. Images, sprites and texts: SubmitterQuad.run with Phaser's TexturerImage and TransformerImage
@@ -391,6 +395,49 @@
       }
     };
     rt.fp4Playing = playing; // tests
+  }
+
+  // 5. Draws: WebGLRenderer.drawElements in C (src/fastpath4.c): the drawing context's state
+  //    (WebGLGlobalWrapper.update, ~40 fields compared through ~30 small functions), the program
+  //    (with group 1's bind), the VAO and the texture units, then the draw. ~26 us of JS per draw on
+  //    the desktop, 20-30 draws per battle frame (1.1.14). When one of the objects' functions isn't
+  //    Phaser's (replaced or wrapped) the draw runs Phaser's code.
+  const RP = W.WebGLRenderer && W.WebGLRenderer.prototype, DCP = W.DrawingContext && W.DrawingContext.prototype;
+  const GWP = W.Wrappers.WebGLGlobalWrapper && W.Wrappers.WebGLGlobalWrapper.prototype;
+  const TUP = W.Wrappers.WebGLTextureUnitsWrapper && W.Wrappers.WebGLTextureUnitsWrapper.prototype;
+  const VAOP = W.Wrappers.WebGLVAOWrapper && W.Wrappers.WebGLVAOWrapper.prototype;
+  if (N.p4Draw && RP && DCP && GWP && TUP && VAOP) {
+    const drawJS = RP.drawElements;
+    const drawElements = function drawElements(drawingContext, textures, program, vao, count, offset, topology) {
+      if (!N.p4Draw(this, drawingContext, textures, program, vao, count, offset, topology))
+        drawJS.call(this, drawingContext, textures, program, vao, count, offset, topology);
+    };
+    // WebGLGlobalWrapper.update's parts, which src/fastpath4.c follows step by step.
+    const gwShapes = {updateBindings: "f188505", updateBindingsActiveTexture: "f870fb6e",
+      updateBindingsArrayBuffer: "ac1dc83c", updateBindingsElementArrayBuffer: "2e54081a",
+      updateBindingsFramebuffer: "2fee37f3", updateBindingsProgram: "67bb794f",
+      updateBindingsRenderbuffer: "8e75a5ba", updateBlend: "7a09aab6", updateBlendColor: "312249e6",
+      updateBlendEnabled: "453ca392", updateBlendEquation: "640307c2", updateBlendFunc: "8131a196",
+      updateColorClearValue: "f2439a80", updateColorWritemask: "8d8f01a1", updateCullFace: "b173444b",
+      updateDepthTest: "c8c7276b", updateScissor: "2eccf65f", updateScissorBox: "fe489fd8",
+      updateScissorEnabled: "fe1c116b", updateStencil: "e5a5adc4", updateStencilClear: "2811657f",
+      updateStencilEnabled: "62fdef31", updateStencilFunc: "4dff3d13", updateStencilOp: "1b70f4f7",
+      updateStencilWriteMask: "c0021b0e", updateTexturing: "b3555aaf", updateTexturingFlipY: "dfb8f1ef",
+      updateTexturingPremultiplyAlpha: "ab51f1f1", updateVAO: "a77838c5|b4c82515", updateViewport: "a9df7674" };
+    const before = groups.length;
+    offer("draws", [
+      [drawJS, "edc280a8", "WebGLRenderer.drawElements"], [DCP.beginDraw, "fa5686c3", "DrawingContext.beginDraw"],
+      [TUP.bind, "3cf82539", "WebGLTextureUnitsWrapper.bind"], [TUP.bindUnits, "3fa38f63", "WebGLTextureUnitsWrapper.bindUnits"],
+      [TUP.unbindTexture, "c2e09860", "WebGLTextureUnitsWrapper.unbindTexture"], [VAOP.bind, "13bbfd9f", "WebGLVAOWrapper.bind"],
+      [GWP.update, "b9845244", "WebGLGlobalWrapper.update"],
+      ...Object.keys(gwShapes).map((k) => [GWP[k], gwShapes[k], "WebGLGlobalWrapper." + k]),
+    ], [[RP, "drawElements", drawElements]]);
+    if (groups.length > before) {
+      N.p4DrawSetup({
+        beginDraw: DCP.beginDraw, update: GWP.update, unbindTexture: TUP.unbindTexture, bindUnits: TUP.bindUnits,
+        tuBind: TUP.bind, vaoBind: VAOP.bind, programBind: fastBind, processRequest: WPW._processUniformRequest, mapEach: MapP.each,
+      });
+    }
   }
 
   let on = false;
