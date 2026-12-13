@@ -2259,3 +2259,24 @@ first creation of programs (Phaser's DeepCopy and createVAO on a getCurrentProgr
   only" gives displayPokemon the same ticket: a load that finishes after a later request returns
   without playing the sprite (or the cry). Both apply to the live game (battle-scene-AE252szT);
   tests/smoke runs both as published and rewritten, loads finishing in and out of order.
+
+### Bitmap text (item counts) drawn in C (log306, runtime 1.1.19, 2026-12-13)
+- log306 (1.1.17, waves 60-61, Phaser 4.2.1): battle JS p50 ~51 ms against ~24 ms on Phaser 3
+  (log267/268, 1.1.6). The profile's largest single piece is BitmapTextWebGLRenderer, 26% of a
+  battle frame: the item bar's counts (font "item-count", 24 items at wave 60). Phaser 3 had its
+  character loop in C (fast path 18); Phaser 4's renderer calls BatchChar and SubmitterQuad.run in
+  JS for every character, with a tint object, which the native run handed back to Phaser's JS.
+- 1.1.19, src/fastpath4.c bitmap_text: BitmapText.prototype.renderWebGL in C when the object's
+  submitter is Phaser's SubmitterQuad (the native run, Phaser's setRenderOptions and run hooks), its
+  batch handler Phaser's and it has no lighting; anything else runs Phaser's. The layout is still
+  Phaser's (getTextBounds, called once); per character it is BatchChar and the submitter's batch
+  (quad_batch), drop shadows and per-character tints included. In a container it gets the
+  container's alpha and scroll factor passed, as images and sprites do (child_bitmap). Shape check
+  "BitmapTextWebGLRenderer" in js/fastpath4.js group 2; the calc-matrix code is shared with the
+  nine-slices (calc_matrix).
+- Same output: tests/phaser4 has bitmap texts (scaled, rotated, four-corner tints, a fill tint,
+  per-corner alpha, a coloured range, drop shadows, two lines, an empty one, in containers with alpha
+  and scroll factors); the GL calls and buffer uploads are identical with the fast paths on and off,
+  and 11 texts / 54 characters a frame go through C. The live game installs it ("sprites" group).
+- Desktop, 240 bitmap texts of 2-3 characters in 10 containers (half with shadows): the scene's
+  render 9.4-9.8 ms a frame with 1.1.18, 2.1 ms with 1.1.19.

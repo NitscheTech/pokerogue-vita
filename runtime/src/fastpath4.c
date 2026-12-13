@@ -293,7 +293,9 @@ static JSValue js_p4_apply_uniforms(JSContext *ctx, JSValueConst this_val, int a
     X(active) X(renderFlags) X(cameraFilter) X(id) X(alphaTopLeft) X(alphaTopRight) X(alphaBottomLeft) \
     X(alphaBottomRight) X(setScrollFactor) X(setAlpha) X(renderWebGLStep) X(_renderSteps) X(width) \
     X(height) X(getViewMatrix) X(willRoundVertices) X(safe) X(safeAuto) X(full) X(fullAuto) X(push) X(_alpha) X(vertices) X(vx) X(vy) X(u) X(v) X(tint) \
-    X(BatchHandler)
+    X(BatchHandler) X(_text) X(getTextBounds) X(characters) X(glyph) X(code) X(i) X(w) X(h) X(dropShadowX) \
+    X(dropShadowY) X(dropShadowColor) X(dropShadowAlpha) X(charColors) X(tintEffect) X(tintTL) X(tintTR) \
+    X(tintBL) X(tintBR)
 
 enum {
 #define X(n) A_##n,
@@ -312,24 +314,25 @@ static JSAtom AT[A_COUNT];
 enum {
     F_runJS, F_setRenderOptions, F_batch, F_updateRenderOptions, F_batchTextures, F_texRun, F_trRun,
     F_runBegin, F_runEnd, F_willRender, F_willRound, F_getViewMatrix, F_addToRenderList, F_spriteRender,
-    F_imageRender, F_textRender, F_containerJS, F_renderStep, F_protoOk, F_nineJS, F_COUNT
+    F_imageRender, F_textRender, F_containerJS, F_renderStep, F_protoOk, F_nineJS, F_btJS, F_COUNT
 };
 static const char *const f_names[F_COUNT] = {
     "runJS", "setRenderOptions", "batch", "updateRenderOptions", "batchTextures", "texRun", "trRun",
     "runBegin", "runEnd", "willRender", "willRound", "getViewMatrix", "addToRenderList", "spriteRender",
-    "imageRender", "textRender", "containerJS", "renderStep", "protoOk", "nineJS",
+    "imageRender", "textRender", "containerJS", "renderStep", "protoOk", "nineJS", "btJS",
 };
 static JSValue FN[F_COUNT];
 static JSValue run_fn; // the native SubmitterQuad.run
 static JSValue container_fn; // the native ContainerWebGLRenderer
 static JSValue nine_fn;      // the native NineSliceWebGLRenderer
+static JSValue bt_fn;        // the native BitmapTextWebGLRenderer
 static JSValue nine_ro;      // its render options ({ multiTexturing: true }, as Phaser's)
 static int render_mask = 15, skip_check = -1;
 static bool r_ready, r_on;
 // What ran (p4RenderStats, for tests and the log): objects submitted in C (with Phaser's batch
 // handler / with the game's), container children passed the multipliers, children rendered with
 // Phaser's round trip, runs left to Phaser's SubmitterQuad.run.
-static double st_native, st_custom, st_child_fast, st_child_ct, st_child_slow, st_run_js, st_nine;
+static double st_native, st_custom, st_child_fast, st_child_ct, st_child_slow, st_run_js, st_nine, st_bt, st_bt_chars;
 
 // Prototypes of children whose alpha / scroll factor accessors and methods are Phaser's (asked of
 // js/fastpath4.js protoOk once per prototype): 1, an object with Phaser's Alpha (the container
@@ -1059,32 +1062,12 @@ static int proto_fast(JSContext *ctx, JSValueConst child) {
     return ok;
 }
 
-// Phaser's NineSliceWebGLRenderer(renderer, src, drawingContext, parentMatrix) when its batch
-// handler is Phaser's (BatchHandlerQuad.batch as quad_batch). GetCalcMatrix's matrices are its
-// module's own, overwritten at each use: kept here in locals. m: a container's multipliers.
-// 1: drawn; 0: another batch handler (the caller runs Phaser's); -1.
-static int nine_slice(JSContext *ctx, JSValueConst src, JSValueConst dctx, JSValueConst parent, const mul_t *m) {
-    JSValue bh = role_node(ctx, src, AT[A_BatchHandler]);
-    if (JS_IsException(bh)) return -1;
-    JSValue b = JS_GetProperty(ctx, bh, AT[A_batch]), ur = JS_GetProperty(ctx, bh, AT[A_updateRenderOptions]),
-            bt = JS_GetProperty(ctx, bh, AT[A_batchTextures]);
-    bool mine = same_fn(b, FN[F_batch]) && same_fn(ur, FN[F_updateRenderOptions]) && same_fn(bt, FN[F_batchTextures]);
-    JS_FreeValue(ctx, b);
-    JS_FreeValue(ctx, ur);
-    JS_FreeValue(ctx, bt);
-    if (!mine) { JS_FreeValue(ctx, bh); return 0; }
+// GetCalcMatrix(src, camera, parentMatrix, !drawingContext.useCanvas).calc into cm. Its matrices are
+// its module's own, overwritten at each use: kept here in locals. m: a container's multipliers.
+static int calc_matrix(JSContext *ctx, JSValueConst src, JSValueConst dctx, JSValueConst camera, JSValueConst parent,
+                       const mul_t *m, float cm[6]) {
     int rc = -1;
-    JSValue verts = JS_GetProperty(ctx, src, AT[A_vertices]), camera = JS_UNDEFINED, cmat = JS_UNDEFINED;
-    JSValue frame = JS_UNDEFINED, source = JS_UNDEFINED, gltex = JS_UNDEFINED;
-    double n;
-    if (JS_IsException(verts) || gnum(ctx, verts, A_length, &n)) goto out;
-    if (n == 0) { rc = 1; goto out; }
-    camera = JS_GetProperty(ctx, dctx, AT[A_camera]);
-    if (JS_IsException(camera) || add_to_render_list(ctx, camera, src)) goto out;
-    double alpha;
-    if (gnum(ctx, src, A_alpha, &alpha)) goto out;
-    if (m->on) alpha = clamp01(alpha * m->alpha);
-    // GetCalcMatrix(src, camera, parentMatrix, !useCanvas).calc
+    JSValue cmat = JS_UNDEFINED;
     bool use_canvas;
     if (gbool(ctx, dctx, A_useCanvas, &use_canvas)) goto out;
     cmat = JS_GetProperty(ctx, camera, AT[use_canvas ? A_matrixCombined : A_matrix]);
@@ -1095,7 +1078,7 @@ static int nine_slice(JSContext *ctx, JSValueConst src, JSValueConst dctx, JSVal
     if (gnum(ctx, camera, A_scrollX, &csx) || gnum(ctx, camera, A_scrollY, &csy) ||
         gnum(ctx, src, A_scrollFactorX, &sfx) || gnum(ctx, src, A_scrollFactorY, &sfy)) goto out;
     if (m->on) sfx = sfx * m->sfx, sfy = sfy * m->sfy;
-    float cm[6], sm[6];
+    float sm[6];
     cm[0] = vm[0]; cm[1] = vm[1]; cm[2] = vm[2]; cm[3] = vm[3]; // camMatrix.copyWithScrollFactorFrom
     {
         double sx = csx * (1.0 - sfx), sy = csy * (1.0 - sfy);
@@ -1136,6 +1119,38 @@ static int nine_slice(JSContext *ctx, JSValueConst src, JSValueConst dctx, JSVal
         cm[4] = (float)((se * a) + (sf * c) + e);
         cm[5] = (float)((se * b2) + (sf * d) + f2);
     }
+    rc = 0;
+out:
+    JS_FreeValue(ctx, cmat);
+    return rc;
+}
+
+// Phaser's NineSliceWebGLRenderer(renderer, src, drawingContext, parentMatrix) when its batch
+// handler is Phaser's (BatchHandlerQuad.batch as quad_batch). m: a container's multipliers.
+// 1: drawn; 0: another batch handler (the caller runs Phaser's); -1.
+static int nine_slice(JSContext *ctx, JSValueConst src, JSValueConst dctx, JSValueConst parent, const mul_t *m) {
+    JSValue bh = role_node(ctx, src, AT[A_BatchHandler]);
+    if (JS_IsException(bh)) return -1;
+    JSValue b = JS_GetProperty(ctx, bh, AT[A_batch]), ur = JS_GetProperty(ctx, bh, AT[A_updateRenderOptions]),
+            bt = JS_GetProperty(ctx, bh, AT[A_batchTextures]);
+    bool mine = same_fn(b, FN[F_batch]) && same_fn(ur, FN[F_updateRenderOptions]) && same_fn(bt, FN[F_batchTextures]);
+    JS_FreeValue(ctx, b);
+    JS_FreeValue(ctx, ur);
+    JS_FreeValue(ctx, bt);
+    if (!mine) { JS_FreeValue(ctx, bh); return 0; }
+    int rc = -1;
+    JSValue verts = JS_GetProperty(ctx, src, AT[A_vertices]), camera = JS_UNDEFINED;
+    JSValue frame = JS_UNDEFINED, source = JS_UNDEFINED, gltex = JS_UNDEFINED;
+    double n;
+    if (JS_IsException(verts) || gnum(ctx, verts, A_length, &n)) goto out;
+    if (n == 0) { rc = 1; goto out; }
+    camera = JS_GetProperty(ctx, dctx, AT[A_camera]);
+    if (JS_IsException(camera) || add_to_render_list(ctx, camera, src)) goto out;
+    double alpha;
+    if (gnum(ctx, src, A_alpha, &alpha)) goto out;
+    if (m->on) alpha = clamp01(alpha * m->alpha);
+    float cm[6];
+    if (calc_matrix(ctx, src, dctx, camera, parent, m, cm)) goto out;
     double tint;
     sub_out s = {.tint2 = {JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED}};
     if (gnum(ctx, src, A_tint, &tint)) goto out;
@@ -1175,7 +1190,6 @@ out:
     JS_FreeValue(ctx, gltex);
     JS_FreeValue(ctx, source);
     JS_FreeValue(ctx, frame);
-    JS_FreeValue(ctx, cmat);
     JS_FreeValue(ctx, camera);
     JS_FreeValue(ctx, verts);
     JS_FreeValue(ctx, bh);
@@ -1191,6 +1205,208 @@ static JSValue js_p4_nine(JSContext *ctx, JSValueConst this_val, int argc, JSVal
         if (r) return JS_UNDEFINED;
     }
     return JS_Call(ctx, FN[F_nineJS], this_val, argc, argv);
+}
+
+// One character of a bitmap text: BatchChar(drawingContext, submitter, src, char, glyph, ox, oy,
+// calcMatrix, tint) with SubmitterQuad.run as submit() has it (the tint from the plain object Phaser
+// passes: no secondary tint). ro: the submitter's render options, set at the first character.
+typedef struct {
+    JSValueConst sub, src, dctx, bh, gltex;
+    JSValue ro;     // owned; JS_UNDEFINED until the first character
+    float cm[6];
+    double dox, doy;
+} bt_state;
+
+static int bt_char(JSContext *ctx, bt_state *b, JSValueConst ch, JSValueConst glyph, double ox, double oy, sub_out *s) {
+    double cx, cy, cw, chh;
+    if (gnum(ctx, ch, A_x, &cx) || gnum(ctx, ch, A_y, &cy) || gnum(ctx, ch, A_w, &cw) || gnum(ctx, ch, A_h, &chh) ||
+        gnum(ctx, glyph, A_u0, &s->u0) || gnum(ctx, glyph, A_v0, &s->v0) || gnum(ctx, glyph, A_u1, &s->u1) ||
+        gnum(ctx, glyph, A_v1, &s->v1)) return -1;
+    double x = (cx - b->dox) + ox, y = (cy - b->doy) + oy, xw = x + cw, yh = y + chh;
+    double a = b->cm[0], b2 = b->cm[1], c = b->cm[2], d = b->cm[3], e = b->cm[4], f = b->cm[5];
+    s->quad[0] = (float)(x * a + y * c + e);
+    s->quad[1] = (float)(x * b2 + y * d + f);
+    s->quad[2] = (float)(x * a + yh * c + e);
+    s->quad[3] = (float)(x * b2 + yh * d + f);
+    s->quad[4] = (float)(xw * a + yh * c + e);
+    s->quad[5] = (float)(xw * b2 + yh * d + f);
+    s->quad[6] = (float)(xw * a + y * c + e);
+    s->quad[7] = (float)(xw * b2 + y * d + f);
+    if (JS_IsUndefined(b->ro)) { // this.setRenderOptions(gameObject)
+        b->ro = JS_GetProperty(ctx, b->sub, AT[A__renderOptions]);
+        if (JS_IsException(b->ro)) { b->ro = JS_UNDEFINED; return -1; }
+        int r = render_options(ctx, b->sub, b->src, b->ro);
+        if (r < 0) return -1;
+        if (r == 1) {
+            if (call_v(ctx, b->sub, A_setRenderOptions, 1, &b->src)) return -1;
+            JS_FreeValue(ctx, b->ro); // it may have replaced it
+            b->ro = JS_GetProperty(ctx, b->sub, AT[A__renderOptions]);
+            if (JS_IsException(b->ro)) { b->ro = JS_UNDEFINED; return -1; }
+        }
+    }
+    if (quad_batch(ctx, b->bh, b->dctx, b->gltex, b->ro, s)) return -1;
+    st_bt_chars++;
+    return 0;
+}
+
+// The four tints of a tint data object: getTint(color, src._alphaXX), in sub_out's order.
+static void bt_tints(const double rgb[4], const double al[4], double mul, sub_out *s) {
+    for (int k = 0; k < 4; k++) s->tint[k] = tint_alpha(rgb[k], mul * al[k]);
+}
+
+// Phaser's BitmapTextWebGLRenderer(renderer, src, drawingContext, parentMatrix) when its submitter
+// is Phaser's SubmitterQuad (the native run, Phaser's setRenderOptions and run hooks) and the batch
+// handler Phaser's. Its character layout is Phaser's getTextBounds. m: a container's multipliers.
+// 1: drawn; 0: not those nodes, or lighting (the caller runs Phaser's); -1.
+static int bitmap_text(JSContext *ctx, JSValueConst src, JSValueConst dctx, JSValueConst parent, const mul_t *m) {
+    int rc = -1;
+    JSValue sub = JS_UNDEFINED, bhn = JS_UNDEFINED, bh = JS_UNDEFINED, text = JS_UNDEFINED, camera = JS_UNDEFINED;
+    JSValue frame = JS_UNDEFINED, source = JS_UNDEFINED, gltex = JS_UNDEFINED, bounds = JS_UNDEFINED;
+    JSValue chars = JS_UNDEFINED, colors = JS_UNDEFINED;
+    bt_state b = {.ro = JS_UNDEFINED};
+    sub = role_node(ctx, src, AT[A_Submitter]);
+    if (JS_IsException(sub)) goto out;
+    {
+        JSValue run = JS_GetProperty(ctx, sub, AT[A_run]), sro = JS_GetProperty(ctx, sub, AT[A_setRenderOptions]);
+        bool mine = same_fn(run, run_fn) && same_fn(sro, FN[F_setRenderOptions]) && default_hooks(ctx, sub);
+        JS_FreeValue(ctx, run);
+        JS_FreeValue(ctx, sro);
+        bool lit;
+        if (mine && gbool(ctx, src, A_lighting, &lit)) goto out;
+        if (!mine || lit) { rc = 0; goto out; }
+    }
+    bhn = JS_GetProperty(ctx, sub, AT[A_batchHandler]);
+    if (JS_IsException(bhn)) goto out;
+    {
+        JSAtom bha = JS_ValueToAtom(ctx, bhn);
+        if (bha == JS_ATOM_NULL) goto out;
+        bh = role_node(ctx, src, bha);
+        JS_FreeAtom(ctx, bha);
+        if (JS_IsException(bh)) goto out;
+        JSValue f = JS_GetProperty(ctx, bh, AT[A_batch]), ur = JS_GetProperty(ctx, bh, AT[A_updateRenderOptions]),
+                bt = JS_GetProperty(ctx, bh, AT[A_batchTextures]);
+        bool mine = same_fn(f, FN[F_batch]) && same_fn(ur, FN[F_updateRenderOptions]) && same_fn(bt, FN[F_batchTextures]);
+        JS_FreeValue(ctx, f);
+        JS_FreeValue(ctx, ur);
+        JS_FreeValue(ctx, bt);
+        if (!mine) { rc = 0; goto out; }
+    }
+    double len;
+    text = JS_GetProperty(ctx, src, AT[A__text]);
+    if (JS_IsException(text) || gnum(ctx, text, A_length, &len)) goto out;
+    if (len == 0) { rc = 1; goto out; }
+    camera = JS_GetProperty(ctx, dctx, AT[A_camera]);
+    if (JS_IsException(camera) || add_to_render_list(ctx, camera, src)) goto out;
+    if (calc_matrix(ctx, src, dctx, camera, parent, m, b.cm)) goto out;
+    colors = JS_GetProperty(ctx, src, AT[A_charColors]);
+    if (JS_IsException(colors)) goto out;
+    static const int tints[4] = {A_tintTopLeft, A_tintBottomLeft, A_tintTopRight, A_tintBottomRight};
+    static const int alphas[4] = {A__alphaTL, A__alphaBL, A__alphaTR, A__alphaBR};
+    double rgb[4], al[4];
+    sub_out s1 = {.tint2 = {JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED}}, s2 = s1;
+    if (gnum(ctx, src, A_tintMode, &s1.tint_mode)) goto out;
+    for (int k = 0; k < 4; k++) {
+        if (gnum(ctx, src, tints[k], &rgb[k]) || gnum(ctx, src, alphas[k], &al[k])) goto out;
+        if (m->on) al[k] = clamp01(al[k] * m->alpha);
+    }
+    bt_tints(rgb, al, 1, &s1);
+    bounds = call_m(ctx, src, A_getTextBounds, 1, (JSValueConst[]){JS_FALSE});
+    if (JS_IsException(bounds)) goto out;
+    chars = JS_GetProperty(ctx, bounds, AT[A_characters]);
+    double n;
+    if (JS_IsException(chars) || gnum(ctx, chars, A_length, &n)) goto out;
+    double sx, sy;
+    if (gnum(ctx, src, A_dropShadowX, &sx) || gnum(ctx, src, A_dropShadowY, &sy)) goto out;
+    frame = JS_GetProperty(ctx, src, AT[A_frame]);
+    if (JS_IsException(frame)) goto out;
+    source = JS_GetProperty(ctx, frame, AT[A_source]);
+    if (JS_IsException(source)) goto out;
+    gltex = JS_GetProperty(ctx, source, AT[A_glTexture]);
+    if (JS_IsException(gltex) || gnum(ctx, src, A_displayOriginX, &b.dox) || gnum(ctx, src, A_displayOriginY, &b.doy)) goto out;
+    b.sub = sub, b.src = src, b.dctx = dctx, b.bh = bh, b.gltex = gltex;
+    bool shadow = sx != 0 || sy != 0;
+    if (shadow) {
+        double col, sa, srgb[4];
+        if (gnum(ctx, src, A_dropShadowColor, &col) || gnum(ctx, src, A_dropShadowAlpha, &sa)) goto out;
+        for (int k = 0; k < 4; k++) srgb[k] = col;
+        s2.tint_mode = 1;
+        bt_tints(srgb, al, sa, &s2);
+    }
+    for (int pass = shadow ? 0 : 1; pass < 2; pass++) {
+        for (int64_t i = 0; i < (int64_t)n; i++) {
+            JSValue ch = JS_GetPropertyInt64(ctx, chars, i);
+            if (JS_IsException(ch)) goto out;
+            JSValue glyph = JS_GetProperty(ctx, ch, AT[A_glyph]);
+            double code, gw, gh;
+            int r = -1;
+            if (JS_IsException(glyph) || gnum(ctx, ch, A_code, &code) || gnum(ctx, glyph, A_width, &gw) ||
+                gnum(ctx, glyph, A_height, &gh)) goto ch_out;
+            r = 0;
+            if (code == 32 || gw == 0 || gh == 0) goto ch_out;
+            if (pass == 0) { r = bt_char(ctx, &b, ch, glyph, sx, sy, &s2); goto ch_out; }
+            JSValue ci = JS_GetProperty(ctx, ch, AT[A_i]);
+            if (JS_IsException(ci)) { r = -1; goto ch_out; }
+            JSValue color = JS_GetPropertyValue(ctx, colors, ci); // frees ci
+            if (JS_IsException(color)) { r = -1; goto ch_out; }
+            if (JS_ToBool(ctx, color)) {
+                static const int ctints[4] = {A_tintTL, A_tintBL, A_tintTR, A_tintBR};
+                double crgb[4];
+                r = gnum(ctx, color, A_tintEffect, &s2.tint_mode);
+                for (int k = 0; k < 4 && !r; k++) r = gnum(ctx, color, ctints[k], &crgb[k]);
+                if (!r) {
+                    bt_tints(crgb, al, 1, &s2);
+                    r = bt_char(ctx, &b, ch, glyph, 0, 0, &s2);
+                }
+            } else r = bt_char(ctx, &b, ch, glyph, 0, 0, &s1);
+            JS_FreeValue(ctx, color);
+        ch_out:
+            JS_FreeValue(ctx, glyph);
+            JS_FreeValue(ctx, ch);
+            if (r) goto out;
+        }
+    }
+    st_bt++;
+    rc = 1;
+out:
+    JS_FreeValue(ctx, b.ro);
+    JS_FreeValue(ctx, colors);
+    JS_FreeValue(ctx, chars);
+    JS_FreeValue(ctx, bounds);
+    JS_FreeValue(ctx, gltex);
+    JS_FreeValue(ctx, source);
+    JS_FreeValue(ctx, frame);
+    JS_FreeValue(ctx, camera);
+    JS_FreeValue(ctx, text);
+    JS_FreeValue(ctx, bh);
+    JS_FreeValue(ctx, bhn);
+    JS_FreeValue(ctx, sub);
+    return rc;
+}
+
+// BitmapText.prototype.renderWebGL.
+static JSValue js_p4_bitmap_text(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    if (r_on && argc >= 4) {
+        mul_t m = {1, 1, 1, false};
+        int r = bitmap_text(ctx, argv[1], argv[2], argv[3], &m);
+        if (r < 0) return JS_EXCEPTION;
+        if (r) return JS_UNDEFINED;
+    }
+    return JS_Call(ctx, FN[F_btJS], this_val, argc, argv);
+}
+
+// A bitmap text in a container (Phaser's Alpha and ScrollFactor, its render step Phaser's or the
+// native one) drawn with the multipliers. 1: drawn; 0: not one; -1.
+static int child_bitmap(JSContext *ctx, JSValueConst child, JSValueConst dctx, JSValueConst tm, const mul_t *m) {
+    int ok = proto_fast(ctx, child);
+    if (ok != 1) return ok < 0 ? -1 : 0;
+    JSValue steps = JS_GetProperty(ctx, child, AT[A__renderSteps]);
+    if (JS_IsException(steps)) return -1;
+    JSValue step = JS_GetPropertyUint32(ctx, steps, 0);
+    JS_FreeValue(ctx, steps);
+    if (JS_IsException(step)) return -1;
+    bool mine = same_fn(step, bt_fn) || same_fn(step, FN[F_btJS]);
+    JS_FreeValue(ctx, step);
+    return mine ? bitmap_text(ctx, child, dctx, tm, m) : 0;
 }
 
 // A nine-slice in a container (AlphaSingle and ScrollFactor, its render step Phaser's or the
@@ -1404,6 +1620,9 @@ static JSValue js_p4_container(JSContext *ctx, JSValueConst this_val, int argc, 
             if (f < 0) goto child_out;
             if (f) { rc = 0; st_child_ct++; goto child_out; }
             f = child_nine(ctx, child, cur, tm, &m);
+            if (f < 0) goto child_out;
+            if (f) { rc = 0; goto child_out; }
+            f = child_bitmap(ctx, child, cur, tm, &m);
             if (f < 0) goto child_out;
             if (f) { rc = 0; goto child_out; }
         }
@@ -2080,6 +2299,8 @@ static JSValue js_p4_render_stats(JSContext *ctx, JSValueConst this_val, int arg
     JS_SetPropertyStr(ctx, o, "custom", JS_NewFloat64(ctx, st_custom));
     JS_SetPropertyStr(ctx, o, "childFast", JS_NewFloat64(ctx, st_child_fast));
     JS_SetPropertyStr(ctx, o, "nineSlice", JS_NewFloat64(ctx, st_nine));
+    JS_SetPropertyStr(ctx, o, "bitmapText", JS_NewFloat64(ctx, st_bt));
+    JS_SetPropertyStr(ctx, o, "bitmapChars", JS_NewFloat64(ctx, st_bt_chars));
     JS_SetPropertyStr(ctx, o, "childContainer", JS_NewFloat64(ctx, st_child_ct));
     JS_SetPropertyStr(ctx, o, "childSlow", JS_NewFloat64(ctx, st_child_slow));
     JS_SetPropertyStr(ctx, o, "runJS", JS_NewFloat64(ctx, st_run_js));
@@ -2123,6 +2344,8 @@ static JSValue js_p4_render_setup(JSContext *ctx, JSValueConst this_val, int arg
     JS_SetPropertyStr(ctx, out, "container", JS_DupValue(ctx, container_fn));
     nine_fn = JS_NewCFunction(ctx, js_p4_nine, "NineSliceWebGLRenderer", 4);
     JS_SetPropertyStr(ctx, out, "nineSlice", JS_DupValue(ctx, nine_fn));
+    bt_fn = JS_NewCFunction(ctx, js_p4_bitmap_text, "BitmapTextWebGLRenderer", 4);
+    JS_SetPropertyStr(ctx, out, "bitmapText", JS_DupValue(ctx, bt_fn));
     nine_ro = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, nine_ro, "multiTexturing", JS_TRUE);
     return out;

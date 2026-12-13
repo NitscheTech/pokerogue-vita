@@ -2,7 +2,7 @@
 // Checks the Phaser 4 fast paths (js/fastpath4.js, src/fastpath4.c) against Phaser 4.2.1's own code
 // on a still scene built from what PokeRogue draws: containers (nested, scaled, rotated, with alpha
 // and scroll factors), images and sprites from an atlas (flips, tints, tint modes, rotation, origins,
-// per-corner alpha), text, nine-slices, shapes, a masked text, a filtered image, and a submitter /
+// per-corner alpha), text, bitmap text, nine-slices, shapes, a masked text, a filtered image, and a submitter /
 // single-sprite batch handler pair that sets uniforms (arrays among them) for every sprite, as
 // PokeRogue's field and Pokémon sprites do. scripts/probe_verify_gl4.js records every GL call with
 // the fast paths on and off, two frames each; the frames must match call for call. Logs
@@ -177,6 +177,33 @@ class TestScene extends Phaser.Scene {
     const tinted = this.add.image(700, 470, "atlas", "f5").setScale(3);
     tinted.enableFilters().filters.internal.addColorMatrix().colorMatrix.sepia();
 
+    // Bitmap texts (the game's item counts): a retro font drawn on a canvas, loose (scaled, rotated,
+    // tinted, two lines, a coloured range, a drop shadow) and in containers with alpha and scroll factors.
+    const ftex = this.textures.createCanvas("font", 88, 8);
+    const fctx = ftex.getContext();
+    for (let i = 0; i < 11; i++) {
+      fctx.fillStyle = `hsl(${i * 33}, 70%, 70%)`;
+      fctx.fillRect(i * 8 + 1, 1, 6, 6);
+      fctx.fillStyle = "#000000";
+      fctx.fillRect(i * 8 + 1 + (i % 5), 2 + (i % 3), 2, 2);
+    }
+    ftex.refresh();
+    this.cache.bitmapFont.add("rf", Phaser.GameObjects.RetroFont.Parse(this, {
+      image: "font", width: 8, height: 8, chars: "0123456789x", charsPerRow: 11, spacing: { x: 0, y: 0 } }));
+    this.add.bitmapText(40, 470, "rf", "x12 345", 8).setScale(2);
+    this.add.bitmapText(200, 470, "rf", "6789\nx0", 16).setAngle(10).setTint(0xff8080, 0x80ff80, 0x8080ff, 0xffffff).setOrigin(0.5);
+    this.add.bitmapText(300, 470, "rf", "", 8); // nothing to draw
+    this.add.bitmapText(340, 470, "rf", "x99 x10", 8).setCharacterTint(1, 2, Phaser.TintModes.FILL, 0x00ff00).setDropShadow(1, 1, 0x000000, 0.5);
+    this.add.bitmapText(340, 490, "rf", "123", 8).setAlpha(0.9, 0.5, 0.7, 0.2).setTintMode(Phaser.TintModes.FILL).setTint(0xffff00);
+    const counts = this.add.container(420, 480).setAlpha(0.7).setScrollFactor(0.5);
+    for (let i = 0; i < 6; i++) {
+      const t = this.add.bitmapText(i * 30, 0, "rf", "x" + (i * 7), 8).setOrigin(1, 0.5);
+      if (i % 2) t.setDropShadow(1, 1, 0x222222, 0.8);
+      if (i === 3) t.setScrollFactor(0, 1);
+      counts.add(t);
+    }
+    outer.add(this.add.bitmapText(200, 200, "rf", "x42", 8).setScale(1.5));
+
     this.cameras.main.setScroll(4, 2);
     this.frames = 0;
     this.game.events.on("postrender", () => this.frames++);
@@ -229,6 +256,9 @@ async function run() {
   const s1 = globalThis.__native.p4RenderStats(), d = {};
   for (const k in s1) d[k] = (s1[k] - s0[k]) / 2;
   report("phaser4: native sprite path used", d.native >= 50 && d.custom >= 12 && d.childFast >= 40 && d.childContainer >= 1 && d.nineSlice >= 4 && d.childSlow >= 1, JSON.stringify(d));
+  // Bitmap texts drawn natively, loose and in containers (11 with something to draw, 40 characters
+  // and 14 shadows).
+  report("phaser4: bitmap texts drawn natively", d.bitmapText === 11 && d.bitmapChars === 54, JSON.stringify({ texts: d.bitmapText, chars: d.bitmapChars }));
   // Every draw went through the native drawElements (js/fastpath4.js 5).
   report("phaser4: draws made natively", d.drawsNative >= 20 && d.drawsJS === 0, JSON.stringify({ native: d.drawsNative, js: d.drawsJS }));
   // Containers in containers get the parent's alpha and scroll factor set for their render and back.

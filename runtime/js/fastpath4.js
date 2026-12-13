@@ -121,6 +121,7 @@
       getViewMatrix: CamP.getViewMatrix, addToRenderList: BaseCamP.addToRenderList, spriteRender: GO.Sprite.prototype.renderWebGL,
       imageRender: GO.Image.prototype.renderWebGL, textRender: GO.Text.prototype.renderWebGL, containerJS: ContainerP.renderWebGL,
       renderStep: C.RenderSteps.renderWebGLStep, protoOk, nineJS: GO.NineSlice.prototype.renderWebGL,
+      btJS: GO.BitmapText.prototype.renderWebGL,
     };
     // (getTintAppendFloatAlpha has no property names to check: its result is checked instead.)
     const tintOk = W.Utils.getTintAppendFloatAlpha(0x123456, 0.5) === 0x7f123456;
@@ -137,7 +138,8 @@
       [C.ScrollFactor.setScrollFactor, "cd8a8a52", "ScrollFactor.setScrollFactor"],
       [AS.setAlpha, "1c6d7117", "AlphaSingle.setAlpha"], [AS.alpha.set, "bf1acdd6", "AlphaSingle.alpha"], [AS.alpha.get, "d8816112", "AlphaSingle.alpha get"],
       [ctSetScrollFactor, "2c57683c", "Container.setScrollFactor"],
-      [fns.nineJS, "477716f7", "NineSliceWebGLRenderer"], [GO.GetCalcMatrix, "d88b99f5", "GetCalcMatrix"], [TM.copyFrom, "9186664b", "TransformMatrix.copyFrom"], [tintOk ? W.Utils.getTintAppendFloatAlpha : null, "811c9dc5", "Utils.getTintAppendFloatAlpha"],
+      [fns.nineJS, "477716f7", "NineSliceWebGLRenderer"], [fns.btJS, "460ee7bb", "BitmapTextWebGLRenderer"],
+      [GO.GetCalcMatrix, "d88b99f5", "GetCalcMatrix"], [TM.copyFrom, "9186664b", "TransformMatrix.copyFrom"], [tintOk ? W.Utils.getTintAppendFloatAlpha : null, "811c9dc5", "Utils.getTintAppendFloatAlpha"],
       [TM.copyWithScrollFactorFrom, "422a589f", "TransformMatrix.copyWithScrollFactorFrom"], [TM.multiply, "2b86ece6", "TransformMatrix.multiply"],
       [TM.applyITRS, "e28ec83f", "TransformMatrix.applyITRS"], [TM.setQuad, "97d88441", "TransformMatrix.setQuad"],
       [TM.loadIdentity, "442148", "TransformMatrix.loadIdentity"], [TM.translate, "442148", "TransformMatrix.translate"],
@@ -149,10 +151,11 @@
       const n = N.p4RenderSetup(Object.assign({ renderMask: GOP.constructor.RENDER_MASK !== undefined ? GOP.constructor.RENDER_MASK : GO.GameObject.RENDER_MASK,
         skipCheck: P.BlendModes.SKIP_CHECK }, fns));
       groups[groups.length - 1].swaps.push([SQ, "run", SQ.run, n.run]);
-      // Containers and nine-slices keep the renderer they were made with (in their render steps): the native one,
-      // which runs Phaser's while the fast paths are off.
+      // Containers, nine-slices and bitmap texts keep the renderer they were made with (in their render steps):
+      // the native one, which runs Phaser's while the fast paths are off.
       ContainerP.renderWebGL = n.container;
       GO.NineSlice.prototype.renderWebGL = n.nineSlice;
+      GO.BitmapText.prototype.renderWebGL = n.bitmapText;
       renderOn = true;
     }
   }
