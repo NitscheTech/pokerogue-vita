@@ -63,7 +63,12 @@ target_include_directories(qrcodegen PUBLIC third_party/qrcodegen)
 target_compile_definitions(miniz PUBLIC MINIZ_NO_TIME)  # changes struct layouts: users must agree
 target_compile_options(miniz PRIVATE -w)
 
-set(RT_SRC src/main.c src/js_host.c src/precompile.c src/gamefix.c src/net.c src/gl.c src/canvas2d.c src/fastpath.c src/overlay.c src/osk.c src/profiler.c src/launcher.c src/offline_install.c src/audio.c src/audio_m4a.c src/savecrypt.c src/dialogs.c)
+set(RT_SRC src/main.c src/js_host.c src/precompile.c src/gamefix.c src/net.c src/gl.c src/canvas2d.c src/fastpath.c src/fastpath4.c src/overlay.c src/osk.c src/profiler.c src/launcher.c src/offline_install.c src/audio.c src/audio_m4a.c src/savecrypt.c src/dialogs.c)
+# fastpath4.c reproduces Phaser 4's float32 matrix math bit for bit: every store to a float must
+# round, and no multiply-add may be fused. GCC 12's vectoriser (on at -O2) dropped a float rounding
+# between two packed steps (a container's rotate and scale): children of a rotated container came
+# out one float step off Phaser's. Hence no vectorising in this file.
+set_source_files_properties(src/fastpath4.c PROPERTIES COMPILE_OPTIONS "-fexcess-precision=standard;-ffp-contract=off;-fno-tree-vectorize")
 if(PKR_DEV)
   list(APPEND RT_SRC src/devtools.c)
   set(PKR_VPK_SUFFIX -dev)

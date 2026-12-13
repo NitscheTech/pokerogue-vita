@@ -2037,3 +2037,44 @@ title screen showed snow and no menu, which sits to the right), and some images 
 - Desktop (the live game, with a local stand-in for the account server in the data folder's
   debug.js so it gets past login): title screen with its menu, a battle and the save-slot screen
   drawn right. Not yet confirmed on the console.
+
+### Phaser 4 without the fast paths: ~98 ms of JS per battle frame (log287); the first ones back (runtime 1.1.11, 2026-12-13)
+1.1.10 drew right on the console (owner) but slowly. log287 (battle, Phaser 4.2.1): JS ~98 ms per
+frame, 79-87% of it Phaser's render JS. Self time: ContainerWebGLRenderer 9.6%, the uniform
+comparison (WebGLProgramWrapper._processUniformRequest) 8.9%, BatchHandlerQuad.batch 8%, Clamp 3.9%,
+TransformMatrix.multiply 3.6%, TransformerImage.run 3%, copyWithScrollFactorFrom 3%,
+updateRenderOptions 2.5%, setAlpha 2.2%, willRender 2.2%; on the stack, PokeRogue's one-sprite batch
+handlers 22.5% and WebGLProgramWrapper.bind 15%. Phaser 3's fast paths (js/fastpath.js) patch
+classes Phaser 4 no longer has and stay off on it.
+- New: `js/fastpath4.js` + `src/fastpath4.c`, written against Phaser 4.2.1.
+  1. WebGLProgramWrapper.bind / ProgramManager.applyUniforms: uniform requests compared with the
+     last values and sent in C. PokeRogue's sprite shaders set ~20 uniforms per draw (palettes among
+     them), each compared element by element in JS before.
+  2. SubmitterQuad.run for images, sprites and texts with Phaser's texturer and transformer:
+     matrices, vertex rounding, tints and BatchHandlerQuad.batch's 28 values per quad in C. The
+     game's own submitters and batch handlers (FieldSprite, Sprite) are called as Phaser calls them.
+  3. ContainerWebGLRenderer in C. Children with Phaser's Alpha and ScrollFactor get the container's
+     alpha and scroll factor passed in, instead of six JS calls each to set them and set them back.
+     Containers in containers get them set directly, as AlphaSingle and Container.setScrollFactor
+     do. A battle frame draws ~80 container children: 30 containers, ~30 images and sprites, 18
+     texts, 4 game sprites with their own submitters, and nine-slices.
+- Guard: each fast path is installed only while the Phaser functions it stands in for still have
+  the property names they had in 4.2.1 (sorted, as a hash). The game's minifier flips if/else
+  branches (SubmitterQuad.setRenderOptions in the live chunk), so their order is not kept. Checked
+  on the live game and on Phaser's npm build. A change logs `[fastpath4] <group>: Phaser's code
+  changed (...)` and leaves Phaser's code running. localStorage `PKR_FASTPATH=0` turns them all
+  off; `PKR_FP4_uniforms=0` / `PKR_FP4_sprites=0` turns off one group.
+- Checked: tests/phaser4 is a still scene built from what PokeRogue draws. It records every GL
+  call and uniform upload with the fast paths on and off on alternate frames
+  (scripts/probe_verify_gl4.js), and they are identical (113 calls per frame). Deliberately
+  breaking a uniform or a container's alpha makes the probe fail.
+- GCC 12 (x86-64, -O2) vectorized the container matrix (rotate, then scale) and skipped the float
+  rounding between the two steps. Children of a rotated container came out 1 ULP off Phaser's
+  Float32Array. fastpath4.c is now compiled with `-fexcess-precision=standard -ffp-contract=off
+  -fno-tree-vectorize`. sin/cos are called through pointers so they are not merged into sincos.
+- Desktop, live battle (software GL, so the counts compare JS work, not time): profiler samples
+  per 30 s, 5359-5704 with the fast paths off and 3072 on. Phaser's render JS went from 80% of those
+  to 51% (~2.7x fewer). Not yet measured on the console.
+- Next, from the profile with them on: nine-slices (the message and menu windows, still Phaser's
+  JS), the per-batch overhead (finalizeTextureCount / getAdditionsByTag / getKey), and the game's
+  one-sprite batch handlers.

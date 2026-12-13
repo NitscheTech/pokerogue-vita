@@ -204,7 +204,7 @@ static char *module_normalize(JSContext *ctx, const char *base, const char *name
 // The bundler names its chunks by content hash ("assets/name-HASH.js"), so those are keyed by URL
 // and, once compiled, never fetched again; other modules are keyed by a hash of URL, source and
 // engine version. Entries older than 14 days are deleted at startup (and rewritten when used).
-#define BYTECODE_SALT "pkr-bytecode-3" // -3: Phaser's chunk with its source (see bytecode_write_flags)
+#define BYTECODE_SALT "pkr-bytecode-4" // -3: Phaser's chunk with its source (see bytecode_write_flags); -4: Phaser 4's too
 // gamefix.c's rewrites are in the compiled code: a new set of them (or gamefix=0) must not find code
 // compiled with another. Bump with every change to its FIXES.
 #define GAMEFIX_SALT "gamefix-20"
@@ -218,12 +218,16 @@ static char *module_normalize(JSContext *ctx, const char *base, const char *name
 // Phaser's chunk keeps its source: js/fastpath.js installs each native fast path only after
 // checking Phaser's code (String(fn)), and a function without source prints as "[native code]",
 // so from stripped bytecode every check failed and none was installed (0.49-0.54 on the Vita).
-// The chunk is recognised by a method only Phaser defines.
+// The chunk is recognised by a method only Phaser defines: Phaser 3's createAttribLocation, Phaser 4's
+// _processUniformRequest (js/fastpath4.js checks Phaser 4's code the same way).
+static bool has_mark(const char *src, size_t len, const char *mark) {
+    size_t m = strlen(mark);
+    for (size_t i = 0; i + m <= len; i++)
+        if (src[i] == mark[0] && !memcmp(src + i, mark, m)) return true;
+    return false;
+}
 int bytecode_write_flags(const char *src, size_t len) {
-    static const char mark[] = "createAttribLocation";
-    bool phaser = false;
-    for (size_t i = 0; !phaser && i + sizeof mark - 1 <= len; i++)
-        phaser = src[i] == 'c' && !memcmp(src + i, mark, sizeof mark - 1);
+    bool phaser = has_mark(src, len, "createAttribLocation") || has_mark(src, len, "_processUniformRequest");
     return JS_WRITE_OBJ_BYTECODE | (phaser ? 0 : JS_WRITE_OBJ_STRIP_SOURCE);
 }
 
@@ -1475,6 +1479,7 @@ JSContext *host_js_init(void) {
     gl_register(ctx, native);
     canvas_register(ctx, native);
     fastpath_register(ctx, native);
+    fastpath4_register(ctx, native);
     audio_register(ctx, native);
     savecrypt_register(ctx, native);
     JS_SetPropertyStr(ctx, global, "__native", native);

@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Checks the Phaser 4 fast paths (js/fastpath4.js, src/fastpath4.c) against Phaser 4.2.1's own code
+// on a still scene built from what PokeRogue draws: containers (nested, scaled, rotated, with alpha
+// and scroll factors), images and sprites from an atlas (flips, tints, tint modes, rotation, origins,
+// per-corner alpha), text, nine-slices, shapes, and a submitter / single-sprite batch handler pair
+// that sets uniforms (arrays among them) for every sprite, as PokeRogue's field and Pokémon sprites
+// do. scripts/probe_verify_gl4.js records every GL call with the fast paths on and off, frame by
+// frame; the frames must match call for call. Logs "[test] PASS/FAIL" lines and "[test] DONE ...".
+import * as Phaser from "./phaser4.js";
+
+// The game's bundle assigns window.Phaser the same way; the runtime patches Phaser the moment it is
+// assigned (js/bootstrap.js).
+globalThis.Phaser = Phaser;
+
+const results = [];
+function report(name, ok, detail) {
+  results.push(ok);
+  if (detail && detail.length > 600) detail = detail.slice(0, 600) + "…";
+  console.log("[test] " + (ok ? "PASS " : "FAIL ") + name + (detail ? ": " + detail : ""));
+}
+function done() {
+  const failed = results.filter((r) => !r).length;
+  console.log("[test] DONE passed=" + (results.length - failed) + " failed=" + failed);
+}
+
+// Like PokeRogue's FieldSpriteSubmitter / FieldSpriteBatchHandler: the submitter passes per-object
+// data in the render options, the batch handler (one sprite per draw) turns it into uniforms.
+const RN = Phaser.Renderer.WebGL.RenderNodes;
+const HEADER = `
+uniform vec4 uTone;
+uniform vec3 uPal[4];
+uniform float uFlash;
+uniform bool uSwap;
+`;
+const PROCESS = `
+fragColor.rgb = mix(fragColor.rgb, uTone.rgb, uTone.a) + uPal[1] * uFlash + uPal[3] * 0.25;
+if (uSwap) fragColor.rgb = fragColor.bgr;
+`;
+class TestSubmitter extends RN.SubmitterQuad {
+  constructor(manager, config) {
+    super(manager, { name: "TestSubmitter", ...config });
+    this.out = null;
+  }
+  setRenderOptions(go, normalMap, normalMapRotation) {
+    super.setRenderOptions(go, normalMap, normalMapRotation);
+    const d = go.renderNodeData[this.name] || {};
+    this.out = { tone: d.tone || [0, 0, 0, 0], pal: d.pal || new Float32Array(12), flash: d.flash || 0, swap: !!d.swap };
+    this._renderOptions.testData = this.out;
+  }
+}
+class TestBatchHandler extends RN.BatchHandlerQuadSingle {
+  constructor(manager, config) {
+    super(manager, { name: "TestBatchHandler", shaderName: "PKR_TEST_SINGLE", instancesPerBatch: 1, ...config });
+    this.current = { tone: [0, 0, 0, 0], pal: new Float32Array(12), flash: 0, swap: false };
+    this.programManager.addAddition({ name: "TestEffects", additions: { fragmentHeader: HEADER, fragmentProcess: PROCESS } });
+  }
+  batch(...args) {
+    this.current = args[19].testData || this.current;
+    super.batch(...args);
+  }
+  setupUniforms(ctx) {
+    super.setupUniforms(ctx);
+    const pm = this.programManager, c = this.current;
+    pm.setUniform("uTone", c.tone);
+    pm.setUniform("uPal[0]", c.pal);
+    pm.setUniform("uFlash", c.flash);
+    pm.setUniform("uSwap", c.swap);
+  }
+}
+
+class TestScene extends Phaser.Scene {
+  constructor() { super("test"); }
+  create() {
+    // An atlas drawn on a canvas: 8 frames of 16x16 in distinct colours with a marked corner, so
+    // flips and frame offsets change the output.
+    const tex = this.textures.createCanvas("atlas", 128, 32);
+    const ctx = tex.getContext();
+    for (let i = 0; i < 8; i++) {
+      ctx.fillStyle = `hsl(${i * 45}, 80%, 50%)`;
+      ctx.fillRect(i * 16, 0, 16, 16);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(i * 16, 0, 4, 4);
+      tex.add("f" + i, 0, i * 16, 0, 16, 16);
+    }
+    ctx.fillStyle = "#334455";
+    ctx.fillRect(0, 16, 24, 16);
+    ctx.fillStyle = "#aabbcc";
+    ctx.fillRect(4, 20, 16, 8);
+    tex.add("panel", 0, 0, 16, 24, 16);
+    tex.refresh();
+    this.cameras.main.setBackgroundColor("#202830");
+
+    // Loose sprites and images straight on the display list.
+    for (let i = 0; i < 24; i++) {
+      const s = (i % 2 ? this.add.sprite : this.add.image).call(this.add, 20 + i * 38, 30, "atlas", "f" + (i % 8));
+      s.setScale(1 + (i % 3) * 0.5).setFlipX(i % 4 === 1).setFlipY(i % 5 === 2).setAngle(i * 7);
+      if (i % 3 === 0) s.setTint(0xff8080, 0x80ff80, 0x8080ff, 0xffffff);
+      if (i % 7 === 4) s.setTint(0x40c0ff).setTintMode(Phaser.TintModes.FILL);
+      if (i % 6 === 5) s.setAlpha(0.9, 0.6, 0.3, 1);
+      s.setOrigin((i % 3) / 2, (i % 2) / 2);
+    }
+    // Containers: nested, scaled, rotated, with alpha.
+    const outer = this.add.container(40, 80).setAlpha(0.8);
+    for (let r = 0; r < 4; r++) {
+      const row = this.add.container(0, r * 40).setScale(1 + r * 0.25).setAngle(r * 3);
+      if (r === 2) row.setAlpha(0.6).setScrollFactor(0.5, 0.75); // multiplied with the outer's
+      (this.rows = this.rows || []).push(row);
+      for (let i = 0; i < 12; i++) {
+        const s = this.add.sprite(i * 24, 0, "atlas", "f" + ((i + r) % 8));
+        if ((i + r) % 4 === 0) s.setTint(0xffd080);
+        if (i % 5 === 3) s.setFlipX(true);
+        if (i % 7 === 6) s.setAlpha(0.5);
+        row.add(s);
+      }
+      outer.add(row);
+    }
+    // Scroll factors inside a container (the battle UI uses them; the camera is scrolled below).
+    const hud = this.add.container(600, 100);
+    for (let i = 0; i < 6; i++) hud.add(this.add.image(i * 20, 0, "atlas", "f" + i).setScrollFactor(i % 2 ? 0 : 1));
+    // Per-sprite uniforms (one draw each), loose and in a container, between ordinary sprites.
+    const sub = new TestSubmitter(this.renderer.renderNodes), bh = new TestBatchHandler(this.renderer.renderNodes);
+    const field = this.add.container(600, 160);
+    for (let i = 0; i < 8; i++) {
+      const pal = new Float32Array(12);
+      for (let k = 0; k < 12; k++) pal[k] = ((i * 7 + k * 3) % 10) / 10;
+      const s = this.add.sprite(i * 22, 0, "atlas", "f" + i)
+        .setRenderNodeRole("Submitter", sub, { tone: [i / 8, 0.2, 1 - i / 8, (i % 4) / 4], pal, flash: (i % 3) * 0.1, swap: i % 2 === 1 })
+        .setRenderNodeRole("BatchHandler", bh);
+      field.add(s);
+      if (i % 3 === 0) field.add(this.add.image(i * 22, 20, "atlas", "f" + (7 - i)));
+    }
+    for (let i = 0; i < 4; i++) {
+      this.add.image(600 + i * 30, 220, "atlas", "f" + (7 - i)).setScale(1.5)
+        .setRenderNodeRole("Submitter", sub, { tone: [1, 0, 0, i / 4], pal: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1, 0, 0.5] })
+        .setRenderNodeRole("BatchHandler", bh);
+    }
+    // Text, nine-slices and shapes.
+    this.add.text(40, 260, "PokeRogue Vita", { fontFamily: "sans-serif", fontSize: "20px", color: "#ffffff" });
+    const box = this.add.container(40, 300);
+    box.add(this.add.text(0, 0, "in a container", { fontSize: "14px", color: "#ffee88", stroke: "#000000", strokeThickness: 2 }));
+    box.add(this.add.nineslice(200, 10, "atlas", "panel", 120, 40, 4, 4, 4, 4));
+    this.add.nineslice(500, 300, "atlas", "panel", 200, 60, 6, 6, 6, 6).setTint(0x88ccff);
+    this.add.graphics().fillStyle(0x44aa66, 0.8).fillRect(760, 260, 60, 20);
+    this.add.rectangle(760, 380, 50, 16, 0xcc4444, 0.9).setOrigin(0, 0);
+    this.add.rectangle(830, 380, 50, 16, 0x44cccc).setStrokeStyle(2, 0xffffff);
+
+    this.cameras.main.setScroll(4, 2);
+    this.frames = 0;
+    this.game.events.on("postrender", () => this.frames++);
+  }
+}
+
+const nextFrames = (game, n) => new Promise((res) => {
+  let k = 0;
+  const f = () => { if (++k >= n) { game.events.off("postrender", f); res(); } };
+  game.events.on("postrender", f);
+});
+
+async function probe(game, file, fn, frames) {
+  globalThis.__vf4Frames = frames;
+  const armed = (0, eval)(await (await fetch(file)).text());
+  if (armed !== "armed") return report(file, false, String(armed));
+  await nextFrames(game, frames + 4);
+  const out = globalThis[fn]();
+  const parts = out.split(" | ");
+  const bad = parts.filter((p) => !/: identical \(\d+ calls\)$/.test(p) || / \(0 calls\)$/.test(p));
+  report(file, bad.length === 0 && parts.length === frames - 1, bad.length ? bad.join(" | ") : parts[0]);
+}
+
+async function run() {
+  const game = new Phaser.Game({
+    type: Phaser.WEBGL, width: 960, height: 544, parent: document.body, banner: false,
+    scene: TestScene, render: { antialias: false, pixelArt: true },
+  });
+  await new Promise((res) => game.events.once("ready", res));
+  await nextFrames(game, 10);
+
+  const rt = globalThis.__rt, fp = rt.fastpath4;
+  report("phaser4: runtime saw Phaser " + Phaser.VERSION, rt.phaserMajor === 4);
+  const groups = fp ? fp.groups.map((g) => g.name) : [];
+  const expected = ["uniforms", "sprites"];
+  report("phaser4: fast paths installed", fp && fp.on && expected.every((n) => groups.includes(n)), groups.join(", ") || "none");
+  report("phaser4: scene renders frames", game.scene.getScene("test").frames >= 10);
+  const gl = game.renderer.gl;
+  const startup = [];
+  for (let e; (e = gl.getError()) && startup.length < 8;) startup.push("0x" + e.toString(16));
+  if (startup.length) console.log("[test] note: GL errors during start-up: " + startup.join(" "));
+  await nextFrames(game, 10);
+  const e = gl.getError();
+  report("phaser4: no GL errors while rendering", e === 0, e ? "0x" + e.toString(16) : "");
+
+  // The native paths ran: objects drawn with Phaser's batch handler and with the test's own, container
+  // children passed the multipliers, and others (nine-slices, text in a container...) Phaser's way.
+  const s0 = globalThis.__native.p4RenderStats();
+  await nextFrames(game, 2);
+  const s1 = globalThis.__native.p4RenderStats(), d = {};
+  for (const k in s1) d[k] = (s1[k] - s0[k]) / 2;
+  report("phaser4: native sprite path used", d.native >= 50 && d.custom >= 12 && d.childFast >= 40 && d.childContainer >= 1 && d.childSlow >= 1, JSON.stringify(d));
+  // Containers in containers get the parent's alpha and scroll factor set for their render and back.
+  const rows = game.scene.getScene("test").rows, state = () => JSON.stringify(rows.map((c) => [c.alpha, c.renderFlags, c.scrollFactorX, c.scrollFactorY]));
+  const before = state();
+  await nextFrames(game, 2);
+  report("phaser4: containers in containers keep their alpha and scroll factor", state() === before, before);
+  await probe(game, "probe_verify_gl4.js", "__vf4", 8);
+  done();
+}
+run().catch((e) => { report("phaser4: exception", false, String(e && e.stack || e)); done(); });

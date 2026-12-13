@@ -15,6 +15,7 @@ Linux (SDL2 + OpenGL ES 2), where most development and testing happens headless 
 | `src/gl.c` | WebGL 1 as native functions; screen scaling; texture eviction when GPU memory runs short |
 | `src/canvas2d.c` | images (decoded on a worker thread), fonts with per-character fallback, Canvas 2D on plutovg |
 | `src/fastpath.c` | Phaser's container walk, sprite batching, uniforms and flushes in C (see `js/fastpath.js`) |
+| `src/fastpath4.c` | the same for Phaser 4 (the game's since 2026-12): uniforms, images/sprites/texts and containers in C (see `js/fastpath4.js`) |
 | `src/audio.c`, `src/audio_m4a.c` | Web Audio backend: decoder thread (WAV, MP3, AAC) and mixer |
 | `src/savecrypt.c` | native AES for the game's save encryption (crypto-js compatible) |
 | `src/launcher.c`, `src/offline_install.c` | start screen; downloading/updating the offline game |
@@ -26,7 +27,7 @@ Linux (SDL2 + OpenGL ES 2), where most development and testing happens headless 
 | `js/canvas2d.js`, `js/webgl.js` | CanvasRenderingContext2D and WebGLRenderingContext on the natives |
 | `js/net.js`, `js/storage.js` | fetch, XMLHttpRequest, Blob, FileReader; localStorage and cookies |
 | `js/input.js`, `js/audio.js` | navigator, keyboard/pointer events, Gamepad API, text fields; Web Audio |
-| `js/fastpath.js`, `js/lazy_ui.js`, `js/i18n_cache.js`, `js/savecrypt.js` | performance: native rendering paths, UI built on first use, translation cache, native save encryption |
+| `js/fastpath.js`, `js/fastpath4.js`, `js/lazy_ui.js`, `js/i18n_cache.js`, `js/savecrypt.js` | performance: native rendering paths, UI built on first use, translation cache, native save encryption |
 
 ## Build and run (all in Docker)
 ```bash

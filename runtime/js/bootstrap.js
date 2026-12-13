@@ -164,7 +164,10 @@
     viewReport();
     for (const f of rt.onPhaserLoaded) f(P);
     N.loadScript("lazy_ui.js");
-    N.log("[phaser] " + P.VERSION + ": Phaser 3.90's patches and the native fast paths are off (not yet checked against Phaser 4)");
+    N.loadScript("fastpath4.js");
+    const on = g.localStorage.getItem("PKR_FASTPATH") !== "0";
+    if (rt.fastpath4) rt.fastpath4.set(on);
+    N.log("[phaser] " + P.VERSION + ": Phaser 4 fast paths " + (on ? "enabled" : "disabled") + "; Phaser 3.90's patches are off");
   }
   // Phaser 4's view of the screen, twice, for the console's log (1.1.9: the battle drawn at twice
   // its size on the Vita, right on the desktop): sizes, cameras, its viewport and projection.

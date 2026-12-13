@@ -223,6 +223,7 @@ enum { GL_POOL_VIDEO, GL_POOL_RAM, GL_POOL_PHYCONT, GL_POOL_DIALOG, GL_POOL_HEAP
 void gl_texture_pools(size_t bytes[GL_POOLS], size_t largest_out[3]); // Vita: texture bytes per memory pool
 void canvas_register(JSContext *ctx, JSValue native);    // canvas2d.c
 void fastpath_register(JSContext *ctx, JSValue native);  // fastpath.c
+void fastpath4_register(JSContext *ctx, JSValue native); // fastpath4.c
 void audio_init(void);                                    // audio.c: decoder thread + output
 void audio_register(JSContext *ctx, JSValue native);      // audio.c: __native.audio*
 void savecrypt_register(JSContext *ctx, JSValue native);  // savecrypt.c: __native.aesEncrypt/aesDecrypt
