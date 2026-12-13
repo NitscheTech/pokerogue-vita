@@ -70,7 +70,28 @@ static struct {
 // are allocated at half size: the screen shows the game at about half that resolution anyway, and
 // each one saves 6 MB of video memory. Drawing into them is scaled to match.
 #define RT_SCALE 0.5f
-static uint8_t tex_scaled[65536], fb_scaled[65536];
+static uint8_t tex_scaled[65536];
+// The framebuffers whose color texture is a half-size one, by id. vitaGL's framebuffer ids are
+// addresses (its textures' are small indices), so a table indexed by id never matched there: the
+// console drew into half-size textures at full scale, twice as big (1.1.13: the summary's
+// scrolling descriptions, which Phaser 4 masks through a canvas-size target made after start-up).
+#define FB_HALF_MAX 256
+static GLuint fb_half[FB_HALF_MAX];
+static int n_fb_half;
+static bool fb_is_half(GLuint id) {
+    for (int i = 0; i < n_fb_half; i++) if (fb_half[i] == id) return true;
+    return false;
+}
+static void fb_set_half(GLuint id, bool on) {
+    for (int i = 0; i < n_fb_half; i++) {
+        if (fb_half[i] != id) continue;
+        if (!on) fb_half[i] = fb_half[--n_fb_half];
+        return;
+    }
+    if (!on || !id) return;
+    if (n_fb_half < FB_HALF_MAX) fb_half[n_fb_half++] = id;
+    else host_log("[gl] more than %d half-size render targets: one is drawn at full scale", FB_HALF_MAX);
+}
 
 static void tex_forget(JSContext *ctx, GLuint id);
 static void tex_use(JSContext *ctx, GLuint id);
@@ -477,7 +498,7 @@ FN(w_deleteTexture) {
 FN(w_deleteFramebuffer) {
     GLuint id = oid(A(0));
     if (id) {
-        if (id < 65536) fb_scaled[id] = 0;
+        fb_set_half(id, false);
         glDeleteFramebuffers(1, &id);
         obj_dead(A(0));
     }
@@ -519,7 +540,7 @@ FN(w_bindTexture) {
 FN(w_bindFramebuffer) {
     GLuint id = oid(A(1));
     glBindFramebuffer(gi(ctx, A(0)), id);
-    float scale = id && id < 65536 && fb_scaled[id] ? RT_SCALE : 1;
+    float scale = id && fb_is_half(id) ? RT_SCALE : 1;
     bool changed = id != st.fb || scale != st.fb_scale;
     st.default_fb = id == 0;
     st.fb = id;
@@ -595,9 +616,10 @@ void gl_buffer_sub_data(int target, int offset, const void *p, size_t len) {
 FN(w_checkFramebufferStatus) { return JS_NewInt32(ctx, glCheckFramebufferStatus(gi(ctx, A(0)))); }
 FN(w_framebufferTexture2D) {
     GLuint tex = oid(A(3));
-    if (st.fb && st.fb < 65536 && gi(ctx, A(1)) == GL_COLOR_ATTACHMENT0) {
-        fb_scaled[st.fb] = tex < 65536 ? tex_scaled[tex] : 0;
-        float scale = fb_scaled[st.fb] ? RT_SCALE : 1;
+    if (st.fb && gi(ctx, A(1)) == GL_COLOR_ATTACHMENT0) {
+        bool half = tex && tex < 65536 && tex_scaled[tex];
+        fb_set_half(st.fb, half);
+        float scale = half ? RT_SCALE : 1;
         if (scale != st.fb_scale) st.fb_scale = scale, fb_changed(ctx);
     }
     glFramebufferTexture2D(gi(ctx, A(0)), gi(ctx, A(1)), gi(ctx, A(2)), tex, gi(ctx, A(4)));
@@ -1490,6 +1512,10 @@ FN(w_pkrShaderVariants) {
     return o;
 }
 
+// gl.pkrTargetScale() -> how the bound framebuffer is drawn: 1, or 0.5 for a half-size render
+// target (tests/smoke, also under Vita3K, which runs vitaGL and its framebuffer ids).
+FN(w_pkrTargetScale) { return JS_NewFloat64(ctx, st.fb_scale); }
+
 #ifdef PKR_DEBUG
 // A program's name for the GPU profile: Phaser's shaders define SHADER_NAME; PokeRogue's own
 // (src/pipelines/glsl in the game) are known by a uniform only they have.
@@ -2057,6 +2083,9 @@ static JSValue tex_image_2d(JSContext *ctx, int argc, JSValueConst *argv, int *o
     GLuint tid = bound_tex_id();
     if (tid && tid < 65536) tex_scaled[tid] = 0;
     if (level == 0) tex_forget(ctx, tid);
+    // (the canvas's size as it is now: the game's first render targets come before its first frame,
+    // which is when the screen's viewport reads it otherwise)
+    if (!px && level == 0 && w >= 1280) refresh_virtual_size(ctx);
     if (!px && level == 0 && tid && tid < 65536 && w == st.virt_w && h == st.virt_h && w >= 1280) {
         w = (int)(w * RT_SCALE);
         h = (int)(h * RT_SCALE);
@@ -2250,7 +2279,7 @@ static const JSCFunctionListEntry gl_funcs[] = {
     F(getActiveUniform, 2), F(getAttribLocation, 2), F(getBufferParameter, 2), F(getError, 0),
     F(getFramebufferAttachmentParameter, 3), F(getParameter, 1), F(getProgramInfoLog, 1),
     F(getProgramParameter, 2), F(getRenderbufferParameter, 2), F(getShaderInfoLog, 1),
-    F(getShaderParameter, 2), F(pkrShaderVariants, 0), F(getShaderPrecisionFormat, 2), F(getShaderSource, 1), F(getTexParameter, 2),
+    F(getShaderParameter, 2), F(pkrShaderVariants, 0), F(pkrTargetScale, 0), F(getShaderPrecisionFormat, 2), F(getShaderSource, 1), F(getTexParameter, 2),
     F(getUniformLocation, 2), F(hint, 2), F(isBuffer, 1), F(isEnabled, 1), F(isFramebuffer, 1),
     F(isProgram, 1), F(isRenderbuffer, 1), F(isShader, 1), F(isTexture, 1), F(lineWidth, 1), F(linkProgram, 1),
     F(pixelStorei, 2), F(polygonOffset, 2), F(readPixels, 7), F(renderbufferStorage, 4), F(sampleCoverage, 2),

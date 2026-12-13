@@ -2135,3 +2135,28 @@ don't apply under Phaser 4 (expected: they match Phaser 3 code).
   `[gl] shader variant` lines. `gpuprofile=1` gives per-shader GPU time, to see what the remaining
   GPU time is (Phaser 4's tint has 8 modes where Phaser 3 had 3, and masked UI objects draw through
   full-size render targets).
+
+### Console: masked text at twice its size; render targets by framebuffer id (log295, runtime 1.1.14, 2026-12-13)
+log295 (1.1.13, waves 54-55, `gpuprofile=1`): battle JS p50 ~47.5 ms per frame, the same as
+log290; GPU 13-27 ms per profiled frame (log290: 49-57), so the shader rewrites and copies work on
+the console. The field shader is now 8.3-13.1 ms in 4-5 draws, its slowest draw the 320x180
+backdrop (5.7 ms); Phaser's STANDARD 3-9 ms, TILESPRITE ~5, FilterMask ~3. Stalls of 3-5 s at the
+first creation of programs (Phaser's DeepCopy and createVAO on a getCurrentProgramSuite miss).
+- The owner's photos (summary screen, MOVES page): the move description drawn at twice its size
+  from the top-left corner, its earlier lines striped over the move list. Desktop drew it right.
+  PokeRogue scrolls those descriptions through an external Mask filter: Phaser 4 draws the text
+  into a canvas-size target (1920x1080) and the mask into another. gl.c allocates canvas-size
+  targets at half size and scales drawing into them, and knew which framebuffers those were from a
+  table indexed by framebuffer id (`fb_scaled[65536]`). vitaGL's texture ids are small indices but
+  its framebuffer ids are addresses: no framebuffer was ever marked on the console, so the
+  textures made after start-up were halved and drawn into at full scale. The battle's targets came
+  before gl.c had read the canvas size (the first screen viewport), so they were neither halved
+  nor wrong, which is why only later ones (the summary's masks) showed it.
+- 1.1.14: the half-size framebuffers are a list of ids (any value), and the canvas size is read
+  when a canvas-size target is made, so the first ones are halved too. The console now draws them
+  as the desktop always has (the battle camera's filter targets halved: a quarter of the pixels to
+  fill there). tests/smoke checks the scale of a canvas-size target bound again
+  (`gl.pkrTargetScale()`), which Vita3K's vitaGL runs with address ids; with the lookup broken the
+  check fails.
+- Desktop, live game: battle and summary (STATUS's scrolling ability, MOVES with long
+  descriptions) drawn right.

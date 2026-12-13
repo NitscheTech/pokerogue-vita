@@ -822,6 +822,51 @@ async function run() {
     if (inside < 200 || outside > 50) return "green inside/outside the quarter: " + inside + "/" + outside;
   });
 
+  await check("webgl: a canvas-size render target is stored and drawn at half size", () => {
+    // gl.c allocates render targets the size of the canvas at half size and scales drawing into
+    // them to match. It knew which framebuffers those were by a table indexed by id, and vitaGL's
+    // framebuffer ids are addresses: on the console (and Vita3K) nothing matched, and drawing
+    // landed at twice its size (1.1.13: the summary's scrolling descriptions). The target is made
+    // here before this canvas's first frame, as the game's first ones are.
+    const c = document.createElement("canvas");
+    c.width = 1920; c.height = 1080;
+    const gl = c.getContext("webgl", {});
+    const target = (w, h) => {
+      const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fb); // bound again later, as Phaser does each frame
+      return { t, fb, scale: gl.pkrTargetScale() };
+    };
+    const big = target(1920, 1080);
+    if (big.scale !== 0.5) return "canvas-size target drawn at scale " + big.scale;
+    const sh = (type, src) => { const x = gl.createShader(type); gl.shaderSource(x, src); gl.compileShader(x); return x; };
+    const p = gl.createProgram();
+    gl.attachShader(p, sh(gl.VERTEX_SHADER, "attribute vec2 pos; void main() { gl_Position = vec4(pos, 0.0, 1.0); }"));
+    gl.attachShader(p, sh(gl.FRAGMENT_SHADER, "precision mediump float; void main() { gl_FragColor = vec4(0.0, 1.0, 0.0, 1.0); }"));
+    gl.bindAttribLocation(p, 0, "pos"); gl.linkProgram(p); gl.useProgram(p);
+    const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.disable(gl.BLEND); gl.disable(gl.SCISSOR_TEST);
+    gl.viewport(0, 0, 1920, 1080);
+    gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); // the top-right quarter: 480..960 x 270..540 of the 960x540 texture
+    const px = new Uint8Array(4), at = (x, y) => (gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px), px[1]);
+    const inside = at(720, 400), outside = at(240, 130);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    const screen = gl.pkrTargetScale();
+    gl.deleteFramebuffer(big.fb); gl.deleteTexture(big.t);
+    const small = target(320, 180); // may get the deleted one's ids
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.deleteFramebuffer(small.fb); gl.deleteTexture(small.t);
+    if (screen !== 1 || small.scale !== 1) return "scale on the screen " + screen + ", on a 320x180 target " + small.scale;
+    if (/SGX543/.test(String(gl.getParameter(gl.RENDERER)))) { console.log("[test] note: vitaGL: render target pixels not checked"); return; }
+    if (inside < 200 || outside > 50) return "green inside/outside the quarter: " + inside + "/" + outside;
+  });
+
   await check("webgl: instanced drawing and vertex array objects (Phaser 4 requires them)", () => {
     const c = document.createElement("canvas");
     c.width = 960; c.height = 544;
