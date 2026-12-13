@@ -11,7 +11,8 @@
 // stuckSeconds.
 // Config: targetWave (absolute), or waves (more than the first wave seen); gameSpeed (the game's
 // own setting, 1-5); stuckSeconds; starters (fresh save); heal (the party at full HP, PP and no
-// status at each new wave; "turn": at each turn too). "[bot] done" says whether a game over was a
+// status at each new wave; "turn": at each turn too); yes (more questions to answer yes, as
+// regular expression sources, e.g. ["Egg summary"]). "[bot] done" says whether a game over was a
 // victory.
 (function (g) {
   "use strict";
@@ -22,7 +23,8 @@
     STARTER_SELECT: 10, EVOLUTION_SCENE: 11, EGG_HATCH_SCENE: 12, EGG_HATCH_SUMMARY: 13, CONFIRM: 14, OPTION_SELECT: 15, MENU: 16,
     MENU_OPTION_SELECT: 17, MYSTERY_ENCOUNTER: 45 };
   // yes/no questions answered yes (else no): the ones a no would only ask again
-  const YES = [/begin with these/i, /stop trying to teach/i, /give up/i, /are you sure/i, /continue/i];
+  const YES = [/begin with these/i, /stop trying to teach/i, /give up/i, /are you sure/i, /continue/i,
+    ...(cfg.yes || []).map((r) => new RegExp(r, "i"))];
   const start = N.now();
   const st = { started: false, firstWave: 0, lastWave: 0, waveAt: start, lastTurn: -1, progressAt: start, turns: 0, lastMode: -1, sameMode: 0, presses: {}, confirmSeen: {},
     shopPresses: 0, partyPresses: 0, fightPresses: 0, done: false, waves: [] };

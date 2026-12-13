@@ -416,6 +416,45 @@ async function run() {
     eq(run(plain), "built, added at 0, |, destroyed, |, built, added at 0, |, same object first in the UI, destroyed, |, built, added at 0", "plain");
     eq(run(fixed), "|, |, |, built, added at 0, same object first in the UI, destroyed, |, built, added at 0", "rewritten");
   });
+  await check("gamefix: music loads without AudioDecoder", async () => {
+    if (typeof globalThis.__pkrLoadBgm !== "function") return "js/audio.js set no loader";
+    const fixed = await import("./assets/bgm-Pk7rTstG.js"); // a chunk: src/gamefix.c rewrites it
+    const text = await (await fetch("./assets/bgm-Pk7rTstG.js")).text();
+    const plain = new Function(text.replace(/export (function|class)/g, "$1") + "\nreturn { make };")();
+    const M = { Loader: { Events: { FILE_LOAD_ERROR: "loaderror" } } };
+    const make = (mod, missing) => {
+      const log = [], handlers = {};
+      class Base {
+        constructor() {
+          const store = () => { const m = new Map(); return { exists: (k) => m.has(k), get: (k) => m.get(k), add: (k, v) => m.set(k, v), remove: (k) => m.delete(k) }; };
+          this.cache = { audio: store(), binary: store() };
+          this.sound = { context: new AudioContext() };
+          // The loader as the game leaves it: nothing queued, so start() completes no audio file.
+          this.load = { once: (ev, f) => (handlers[ev] = f), on: (ev, f) => (handlers[ev] = f), off: () => {}, start: () => log.push("start") };
+        }
+        async loadBgmBytes(key) { // the game's: a load error rejects
+          log.push("bytes " + key);
+          await sleep(10); // as the loader reports an error: later
+          if (missing) throw Error("Failed to load BGM bytes: " + key);
+          this.cache.binary.add(key, true);
+          return makeWav();
+        }
+      }
+      return { scene: new (mod.make(M, Base))(), log };
+    };
+    const settled = (p) => Promise.race([p.then(() => "resolved", (e) => "rejected: " + e.message), sleep(1000).then(() => "pending")]);
+    const p = make(plain, false);
+    eq(await settled(p.scene.loadBgm("heal")), "pending", "plain");
+    const f = make(fixed, false);
+    eq(await settled(f.scene.loadBgm("heal")), "resolved", "rewritten");
+    const buf = f.scene.cache.audio.get("heal");
+    if (!buf || Math.abs(buf.duration - 0.1) > 0.01) return "not decoded into the audio cache: " + (buf && buf.duration);
+    if (f.scene.cache.binary.exists("heal")) return "bytes kept";
+    eq(await settled(f.scene.loadBgm("heal")), "resolved", "again");
+    eq(f.log.join(", "), "bytes heal", "loads"); // the second call: from the cache
+    const m = make(fixed, true);
+    eq(await settled(m.scene.loadBgm("gone")), "rejected: Failed to load BGM bytes: gone", "missing");
+  });
   await check("gamefix: the enemy's move choice keeps answers and speeds within one choice, same result", async () => {
     const fixed = await import("./assets/ai-Pk7rTst9.js"); // a chunk: src/gamefix.c rewrites it
     const text = await (await fetch("./assets/ai-Pk7rTst9.js")).text();

@@ -52,6 +52,13 @@
 // (desktop, fixtures/run-wave199.json); log207 ran out of memory at wave 200 after a session of
 // retries. js/core.js __pkrDestroyAll destroys them first.
 //
+// music loaded without AudioDecoder: since the game's audio rewrite (2026-12-10) a track the game
+// can't stream (no WebCodecs AudioDecoder, as here) goes through the scene's loadBgm, which waits
+// for the track's loader event without queuing the file: it never resolved, so no music played and
+// the party heal at a biome's end stayed on its black fade (log303). loadBgm now calls
+// js/audio.js's __pkrLoadBgm, which fetches the track with the game's loadBgmBytes, decodes it and
+// adds it to the audio cache (what the loader's audio files do).
+//
 // time-of-day widget unsubscribes when destroyed: TimeOfDayWidget listens to the game's
 // onEncounterPhase event and never stops (no destroy of its own), so an old battle's widget, destroyed
 // by the rule above, still had its icons tweened at every encounter: "Supplied items must be elements
@@ -234,6 +241,11 @@ static const fix FIXES[] = {
      "return this.partyUiMode===@4.MODIFIER_TRANSFER&&@3!==4e3&&this.transferQuantities[@3]!==this.transferQuantitiesMax[@3]&&"
      "(this.transferQuantities[@3]=this.transferQuantitiesMax[@3],this.updateOptions()),@2=this.moveOptionCursor(@1),@2}",
      NULL, "processModifierTransferModeUpDownInput", 0, "loading-scene"},
+    {"music loaded without AudioDecoder",
+     "async loadBgm(@1){let{promise:@2,resolve:@3,reject:@4}=Promise.withResolvers(),@5=`filecomplete-audio-${@1}`",
+     "async loadBgm(@1){if(globalThis.__pkrLoadBgm)return await globalThis.__pkrLoadBgm(this,@1);"
+     "let{promise:@2,resolve:@3,reject:@4}=Promise.withResolvers(),@5=`filecomplete-audio-${@1}`",
+     NULL, "filecomplete-audio-", 0, "loading-scene"},
     {"a reset destroys the old battle",
      "this.children.removeAll(!0),this.game.domContainer.innerHTML=``,this.launchBattle()",
      "globalThis.__pkrDestroyAll(this.children),this.game.domContainer.innerHTML=``,this.launchBattle()",

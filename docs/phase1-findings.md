@@ -1978,6 +1978,7 @@ quads instanced and uses vertex array objects; our WebGL offered no extensions (
   much of the battle frame's savings), and the new audio manager: music is first tried as a stream
   through a bundled media library on WebCodecs' AudioDecoder (absent here), then played the old way
   (BackgroundMusic.unstreamableKeys), costing one extra read of each track the first time.
+  (Wrong, see "Music never loaded" below, 1.1.16: without AudioDecoder no music played at all.)
 Desktop (Docker Hub refused images, 429: dockerd ran with --registry-mirror=https://mirror.gcr.io;
 the proxy's CA given through PKR_CA_FILE): the live game reaches the login screen, no errors.
 
@@ -2192,3 +2193,31 @@ first creation of programs (Phaser's DeepCopy and createVAO on a getCurrentProgr
   swap every frame: the GL-call probe now switches the fast paths two frames at a time and
   compares each frame with the one two later (same targets, the other setting). Identical; a C
   update that forces the viewport call fails it.
+
+### Music never loaded; a black screen at a biome's end (log303, runtime 1.1.16, 2026-12-13)
+- log303 (1.1.15, waves 58-60): after wave 60 (the end of a biome) the screen stayed black: 80 s of
+  steady 34 ms frames with 17 draws, a full-screen black rectangle and no progress, until the owner
+  quit. Every log since the game's audio rewrite (log271, 2026-12-10) reports "0.0 MB streamed
+  music": no music played since then (log267/268, before: 5.0/3.4 MB).
+- Cause (the game's src/scene-base.ts and src/audio/background-music.ts): BackgroundMusic streams a
+  track through WebCodecs' AudioDecoder where there is one; otherwise it calls the scene's
+  `loadBgm(key)`, which starts the loader and waits for `filecomplete-audio-<key>` but queues no
+  file, so it never resolves (in a browser the AudioDecoder path is taken). Music was silent, and
+  PartyHealPhase (the party heal at a biome's end: fade out, play the `bw/heal` jingle, end when it
+  ends) waited for a jingle that never started. Reproduced on the desktop: eggs set to hatch and
+  wave 10 reached the same black screen with PartyHealPhase current.
+- 1.1.16: src/gamefix.c "music loaded without AudioDecoder" has `loadBgm` call
+  `globalThis.__pkrLoadBgm` (js/audio.js, only set when there is no AudioDecoder): the bytes come
+  from the game's own `loadBgmBytes` (its URL with the manifest's cache-busting, and its rejection
+  on a load error), are decoded and put in the audio cache as the loader's audio files are, and the
+  bytes leave the binary cache. A track already in the cache resolves at once. The game's methods
+  have no source text in the compiled bytecode, so a check of `String(fn)` can't be used: hence a
+  gamefix rule; with `gamefix=0` (or localStorage PKR_BGM_LOAD=0) the game's loadBgm runs as
+  published. The rule returns `await` of the promise so a missing track's rejection is not logged as
+  unhandled on the way to the game's own catch.
+- Desktop: music plays (1.6 MB streamed at the title, 2 playing); the egg + biome-end case goes on
+  past the heal (wave 10 -> 11, plains -> 12); the egg summary after hatching shows. tests/smoke
+  checks the rule both ways (as published: still pending after 1 s; rewritten: decoded into the
+  audio cache, the second call from the cache, a load error rejected).
+- Also in log303, cosmetic: "Failed to play animation pkmn__746 / pkmn__755" in the egg summary
+  (caught by the game); not reproduced on the desktop.
