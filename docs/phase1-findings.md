@@ -2160,3 +2160,11 @@ first creation of programs (Phaser's DeepCopy and createVAO on a getCurrentProgr
   check fails.
 - Desktop, live game: battle and summary (STATUS's scrolling ability, MOVES with long
   descriptions) drawn right.
+- log299 (1.1.14, waves 55-58, construction_site and power_plant, `gpuprofile=1`): the owner reports
+  the summary's descriptions fixed. The console's log now shows "half-size target" viewports.
+  Battle windows (12+ draw calls per frame), medians: JS p50 39.0 ms (log295: 47.5, log290: 47.9),
+  GPU 16.6 ms per frame (20.1, 52.6), 17.7 fps (16.5, 13.3); different waves, so roughly. The
+  field shader's slowest draw is unchanged (5.6 ms: the 320x180 backdrop, drawn into its own
+  320x180 target, which is never halved); Phaser's STANDARD 4-texture shader is the biggest GPU
+  cost in UI-heavy frames (up to 45 ms in 29 draws). The 5-6 s stalls are at game start and
+  return to the title (i18n translation in `setup`, `reset` destroying objects), not in battle.
