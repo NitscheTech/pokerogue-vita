@@ -2470,3 +2470,38 @@ first creation of programs (Phaser's DeepCopy and createVAO on a getCurrentProgr
   GPU 30-36 ms a frame and 38-48 draws (the battle is still drawn under it). Opening it: frames of
   264-333 ms (log316: 268-401).
 - Longest frames in play as before: the enemy's move choice (577 ms, getNextMove), turn ends.
+
+### The rest of Phaser 3's fast paths on Phaser 4 (runtime 1.2.2, 2026-12-14)
+After log319, every Phaser 3.90 fast path in `js/fastpath.js` without a Phaser 4 form was checked
+against Phaser 4.2.1 and the game's bundle (2026-12-12), and ported where its code is the same.
+- Covered objects (3.90's 20, now `js/fastpath4.js` 10): when an opaque image covers the screen
+  (party, summary, starter select, egg screens), what is under it isn't drawn and its interactive
+  objects stay on the camera's list in Phaser's order. Desktop, party screen over a battle: JS p50
+  1.86-2.08 -> 1.40 ms, draws 22 -> 11 a frame, swap 12-13.5 -> ~7 ms (software GL); ~4 top-level
+  children skipped a frame. tests/phaser4 compares the screen with the group off and on.
+- Trimmed quads (3.90's, now 11; `src/fastpath4.c` try_trim): a big, mostly transparent image is
+  drawn as the part of its quad with visible texels. The arena's ground layers: town_a draws 5.5%
+  of its 1920x792 quad, town_b 12%, two quads a frame; the screen is the same pixel for pixel
+  (live battle at night, desktop, trimming off and on). Phaser 4 uploads textures flipped, so
+  `src/gl.c`'s alpha map is now made for flipped uploads too (alphaBox says which), and the box's
+  rows count from the image's bottom as Phaser 4's quad and v run (an asymmetric test image catches
+  the other way). Only for Phaser's BatchHandlerQuad and the game's FieldSpriteBatchHandler while
+  its shader addition is the one read (hash 608f08e): day/night tint and terrain colour change a
+  pixel only where alpha > 0, from the pixel's own texture coordinate, which trimming keeps.
+- EventEmitter.emit in C (3.90's 17, now 12): Phaser 4.2.1's emit is eventemitter3's, as in 3.90.
+  ~21 events a battle frame on Phaser 4 (no pipelines' empty listeners to skip any more), so a
+  small saving. scripts/probe_verify_emit.js runs on both pages.
+- The input plugin's list as sets (3.90's 21, now 13): preUpdate and queueForInsertion are 3.90's
+  code. Matters when the item bar remakes its interactive icons over a long list (log209).
+- rex BBCodeText drawn when rendered (3.90's 4b, now in group 6): the game uses
+  phaser4-rex-plugins 4.2.0, whose updateText is 1.80's (updatePenManager, canvasToTexture). Live,
+  two waves: 226 changes, 24 draws; the confirm menu's Yes/No are the same pixels drawn lazily and
+  by rex. tests/phaser4 loads rex 4.2.0 (one file of the npm tarball: jsDelivr refuses the package
+  for its size) and checks sizes, lines, pixels and texture reuse, in and out of containers.
+- A canvas texture's pixel copy made on first use (3.90's 6c, now setup 8d): Phaser 4's
+  CanvasTexture still reads its whole canvas back when made. Live, two waves: 545 canvas textures,
+  no copy ever read.
+- Not ported: 3.90's 15 and 16 (Graphics, Rectangle and GeometryMask in C) were written for
+  MultiPipeline.batchFillRect and the stencil mask, which Phaser 4 replaced (render nodes, mask
+  filters); a battle shows 5 Rectangles and no Graphics.
+- tests/phaser4: 25 checks (was 21), each fast path against Phaser's own code with it off.

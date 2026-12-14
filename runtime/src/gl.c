@@ -2069,8 +2069,9 @@ static JSValue tex_image_2d(JSContext *ctx, int argc, JSValueConst *argv, int *o
             tex_account(bound_tex_id(), (size_t)w * h * 4);
             if (target == GL_TEXTURE_2D) tex_remember(ctx, bound_tex_id(), A(5), w, h);
             GLuint id = bound_tex_id();
-            // only images (tex_remember kept the source), in the orientation Phaser samples
-            if (target == GL_TEXTURE_2D && id && id < TEX_MAX && texrec[id].has_src && !st.flip_y) amap_make(id, px, w, h);
+            // only images (tex_remember kept the source); the map is in the image's own rows, as a
+            // frame's cut is (Phaser 4 uploads them flipped: alphaBox says so)
+            if (target == GL_TEXTURE_2D && id && id < TEX_MAX && texrec[id].has_src) amap_make(id, px, w, h);
         }
         (void)ifmt, (void)fmt, (void)type;
         if (fr) free((void *)up);
@@ -2296,8 +2297,8 @@ static const JSCFunctionListEntry gl_funcs[] = {
 #undef GLC
 };
 
-// alphaBox(webglTexture, cutX, cutY, cutW, cutH) -> [x0, y0, x1, y1, opaque] (gl_alpha_box,
-// margin 2), or null
+// alphaBox(webglTexture, cutX, cutY, cutW, cutH) -> [x0, y0, x1, y1, opaque, flipped] (gl_alpha_box,
+// margin 2; in image rows, flipped: uploaded with UNPACK_FLIP_Y), or null
 FN(n_alpha_box) {
     int r[4], c[4];
     bool opaque;
@@ -2306,6 +2307,8 @@ FN(n_alpha_box) {
     JSValue a = JS_NewArray(ctx);
     for (int i = 0; i < 4; i++) JS_SetPropertyUint32(ctx, a, i, JS_NewInt32(ctx, r[i]));
     JS_SetPropertyUint32(ctx, a, 4, JS_NewBool(ctx, opaque));
+    GLuint id = oid(A(0));
+    JS_SetPropertyUint32(ctx, a, 5, JS_NewBool(ctx, id < TEX_MAX && texrec[id].flip));
     return a;
 }
 

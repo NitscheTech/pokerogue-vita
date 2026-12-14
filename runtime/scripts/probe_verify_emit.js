@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Checks the C EventEmitter.emit (js/fastpath.js part 17) against eventemitter3's on scripted cases:
+// Checks the C EventEmitter.emit (js/fastpath.js part 17, js/fastpath4.js group 12) against eventemitter3's on scripted cases:
 // single and several listeners, once, removal and addition while emitting, contexts, 0-7
 // arguments, return values, a throwing listener. Run: scripts/drive.sh "evalfile scripts/probe_verify_emit.js".
 (() => {
@@ -21,7 +21,9 @@
       e.on("c", self); e.on("c", rec("c2")); e.emit("c", 1, 2, 3, 4, 5); e.emit("c");
       e.on("d", () => { throw new Error("boom"); }); e.on("d", rec("d2"));
       try { e.emit("d", 1); } catch (err) { log.push("threw:" + err.message); }
-      e.on("f", Phaser.Renderer.WebGL.WebGLPipeline.prototype.onPreRender, ctx); e.on("f", rec("f2"));
+      const WP = Phaser.Renderer.WebGL.WebGLPipeline; // Phaser 3: its empty listeners are skipped
+      if (WP) e.on("f", WP.prototype.onPreRender, ctx);
+      e.on("f", rec("f2"));
       log.push("f:" + e.emit("f", 9));
       log.push("count:" + e.listenerCount("b") + "," + e.listenerCount("c"));
     } catch (err) { log.push("error:" + err); }

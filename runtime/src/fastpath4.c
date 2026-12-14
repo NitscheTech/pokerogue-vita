@@ -295,7 +295,7 @@ static JSValue js_p4_apply_uniforms(JSContext *ctx, JSValueConst this_val, int a
     X(height) X(getViewMatrix) X(willRoundVertices) X(safe) X(safeAuto) X(full) X(fullAuto) X(push) X(_alpha) X(vertices) X(vx) X(vy) X(u) X(v) X(tint) \
     X(BatchHandler) X(_text) X(getTextBounds) X(characters) X(glyph) X(code) X(i) X(w) X(h) X(dropShadowX) \
     X(dropShadowY) X(dropShadowColor) X(dropShadowAlpha) X(charColors) X(tintEffect) X(tintTL) X(tintTR) \
-    X(tintBL) X(tintBR) X(_pkrTextDirty)
+    X(tintBL) X(tintBR) X(_pkrTextDirty) X(_pkrTrim)
 
 enum {
 #define X(n) A_##n,
@@ -329,11 +329,13 @@ static JSValue nine_fn;      // the native NineSliceWebGLRenderer
 static JSValue bt_fn;        // the native BitmapTextWebGLRenderer
 static JSValue batch_fn;     // the native BatchHandlerQuad.batch
 static JSValue nine_ro;      // its render options ({ multiTexturing: true }, as Phaser's)
+static JSValue trim_fn;      // js/fastpath4.js trimInfo(batchHandler, frame), or undefined: no trimming
 static int render_mask = 15, skip_check = -1;
 static bool r_ready, r_on;
 // What ran (p4RenderStats, for tests and the log): objects submitted in C (with Phaser's batch
 // handler / with the game's), container children passed the multipliers, children rendered with
 // Phaser's round trip, runs left to Phaser's SubmitterQuad.run.
+static double st_trim; // quads drawn trimmed
 static double st_native, st_custom, st_child_fast, st_child_ct, st_child_slow, st_run_js, st_nine, st_bt, st_bt_chars, st_child_set, st_child_set_fast, st_batch;
 
 // Prototypes of children whose alpha / scroll factor accessors and methods are Phaser's (asked of
@@ -753,6 +755,63 @@ static int quad_batch(JSContext *ctx, JSValueConst bh, JSValueConst dctx, JSValu
     return 0;
 }
 
+// Trimmed quads (Phaser 3.90's, js/fastpath.js and src/fastpath.c): PokeRogue's arena ground layers
+// are 1920x792 on screen with 5-13% of their texels visible, and the GPU runs the field shader for
+// every transparent pixel. Such a quad is drawn as the part of it that can have visible texels
+// (src/gl.c's map of the texture, with a margin for filtering), its texture coordinates cut the
+// same way: on the full quad after Phaser's rounding, Q(s, t) = P0 + s (P3 - P0) + t (P1 - P0), and
+// the same for u, v, so every pixel it covers gets the texel it had; the pixels left out were
+// transparent. Only for a parallelogram with one tint and one tint2 on its corners, tint mode
+// MULTIPLY, normal blending, no lighting, and a batch handler whose shader draws a transparent
+// texel as nothing (trimInfo decides, and gives the frame's box: handler._pkrTrim, frame._pkrTrim =
+// [s0, t0, s1, t1]). 0, or -1 with an exception.
+static int try_trim(JSContext *ctx, JSValueConst bh, JSValueConst dctx, JSValueConst go, JSValueConst frame, double cw,
+                    double ch, sub_out *s) {
+    if (!JS_IsFunction(ctx, trim_fn) || !(cw >= 32) || !(ch >= 32) || s->tint_mode != 0) return 0;
+    if (s->tint[0] != s->tint[1] || s->tint[0] != s->tint[2] || s->tint[0] != s->tint[3]) return 0;
+    for (int k = 1; k < 4; k++) if (!JS_IsStrictEqual(ctx, s->tint2[0], s->tint2[k])) return 0;
+    const float *q = s->quad;
+    if ((double)q[0] + q[4] != (double)q[2] + q[6] || (double)q[1] + q[5] != (double)q[3] + q[7]) return 0;
+    double bm;
+    bool lit;
+    if (gnum(ctx, dctx, A_blendMode, &bm) || gbool(ctx, go, A_lighting, &lit)) return -1;
+    if (bm != 0 || lit) return 0;
+    JSValue hv = JS_GetProperty(ctx, bh, AT[A__pkrTrim]), fv = JS_GetProperty(ctx, frame, AT[A__pkrTrim]);
+    if (JS_IsUndefined(hv) || JS_IsUndefined(fv)) {
+        JS_FreeValue(ctx, hv), JS_FreeValue(ctx, fv);
+        JSValueConst args[2] = {bh, frame};
+        JSValue r = JS_Call(ctx, trim_fn, JS_UNDEFINED, 2, args);
+        if (JS_IsException(r)) return -1;
+        JS_FreeValue(ctx, r);
+        hv = JS_GetProperty(ctx, bh, AT[A__pkrTrim]), fv = JS_GetProperty(ctx, frame, AT[A__pkrTrim]);
+    }
+    int rc = 0;
+    if (JS_IsException(hv) || JS_IsException(fv)) rc = -1;
+    else if (JS_ToBool(ctx, hv) > 0 && JS_IsObject(fv)) {
+        double v[4];
+        for (int i = 0; i < 4 && !rc; i++) {
+            JSValue e = JS_GetPropertyUint32(ctx, fv, i);
+            if (JS_IsException(e) || JS_ToFloat64(ctx, &v[i], e)) rc = -1;
+            JS_FreeValue(ctx, e);
+        }
+        if (!rc) {
+            double S0 = v[0], T0 = v[1], S1 = v[2], T1 = v[3];
+            double ax = q[0], ay = q[1], exx = (double)q[6] - ax, exy = (double)q[7] - ay, eyx = (double)q[2] - ax, eyy = (double)q[3] - ay;
+            float n[8];
+            n[0] = (float)(ax + S0 * exx + T0 * eyx), n[1] = (float)(ay + S0 * exy + T0 * eyy); // top left
+            n[2] = (float)(ax + S0 * exx + T1 * eyx), n[3] = (float)(ay + S0 * exy + T1 * eyy); // bottom left
+            n[4] = (float)(ax + S1 * exx + T1 * eyx), n[5] = (float)(ay + S1 * exy + T1 * eyy); // bottom right
+            n[6] = (float)(ax + S1 * exx + T0 * eyx), n[7] = (float)(ay + S1 * exy + T0 * eyy); // top right
+            memcpy(s->quad, n, sizeof n);
+            double du = s->u1 - s->u0, dv = s->v1 - s->v0, u0 = s->u0, v0 = s->v0;
+            s->u0 = u0 + S0 * du, s->u1 = u0 + S1 * du, s->v0 = v0 + T0 * dv, s->v1 = v0 + T1 * dv;
+            st_trim++;
+        }
+    }
+    JS_FreeValue(ctx, hv), JS_FreeValue(ctx, fv);
+    return rc;
+}
+
 // Whether submit() can draw it: Phaser's texturer and transformer, the default run hooks, not
 // cropped, its matrices Float32Arrays. 0/1, -1.
 static int submit_ok(JSContext *ctx, JSValueConst sub, JSValueConst go, JSValueConst texturer, JSValueConst transformer) {
@@ -932,6 +991,7 @@ static int submit(JSContext *ctx, JSValueConst sub, JSValueConst dctx, JSValueCo
     JS_FreeValue(ctx, f);
     f = JS_GetProperty(ctx, bh, AT[A_batch]);
     if (JS_IsException(f)) goto out;
+    if (try_trim(ctx, bh, dctx, go, frame, cw, ch, &s)) goto out;
     bool native_batch = same_fn(f, FN[F_batch]) || same_fn(f, batch_fn);
     if (native_batch) {
         JSValue ur = JS_GetProperty(ctx, bh, AT[A_updateRenderOptions]), bt = JS_GetProperty(ctx, bh, AT[A_batchTextures]);
@@ -2393,6 +2453,7 @@ static JSValue js_p4_render_stats(JSContext *ctx, JSValueConst this_val, int arg
     JS_SetPropertyStr(ctx, o, "childSlowSubmitted", JS_NewFloat64(ctx, st_child_set_fast));
     JS_SetPropertyStr(ctx, o, "runJS", JS_NewFloat64(ctx, st_run_js));
     JS_SetPropertyStr(ctx, o, "batchCalls", JS_NewFloat64(ctx, st_batch));
+    JS_SetPropertyStr(ctx, o, "trimmed", JS_NewFloat64(ctx, st_trim));
     JS_SetPropertyStr(ctx, o, "drawsNative", JS_NewFloat64(ctx, st_draws_native));
     JS_SetPropertyStr(ctx, o, "drawsJS", JS_NewFloat64(ctx, st_draws_js));
     return o;
@@ -2442,7 +2503,17 @@ static JSValue js_p4_render_setup(JSContext *ctx, JSValueConst this_val, int arg
     return out;
 }
 
+// p4TrimSetup(trimInfo | null): trimmed quads on (see try_trim) or off.
+static JSValue js_p4_trim_setup(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    JS_FreeValue(ctx, trim_fn);
+    trim_fn = argc > 0 && JS_IsFunction(ctx, argv[0]) ? JS_DupValue(ctx, argv[0]) : JS_UNDEFINED;
+    return JS_NewBool(ctx, JS_IsFunction(ctx, trim_fn));
+}
+
 void fastpath4_register(JSContext *ctx, JSValue native) {
+    trim_fn = JS_UNDEFINED;
+    JS_SetPropertyStr(ctx, native, "p4TrimSetup", JS_NewCFunction(ctx, js_p4_trim_setup, "p4TrimSetup", 1));
     JS_SetPropertyStr(ctx, native, "p4BindUniforms", JS_NewCFunction(ctx, js_p4_bind_uniforms, "p4BindUniforms", 4));
     JS_SetPropertyStr(ctx, native, "p4ApplyUniforms", JS_NewCFunction(ctx, js_p4_apply_uniforms, "p4ApplyUniforms", 3));
     JS_SetPropertyStr(ctx, native, "p4RenderSetup", JS_NewCFunction(ctx, js_p4_render_setup, "p4RenderSetup", 1));

@@ -70,7 +70,8 @@
     if (trimOn && !frame.rotated && w >= 32 && h >= 32) {
       const b = alphaBox(tex.webGLTexture, frame.cutX, frame.cutY, w, h);
       // under 80% of the frame: worth the four extra multiplications
-      if (b && (b[2] - b[0]) * (b[3] - b[1]) < 0.8 * w * h) t = [b[0] / w, b[1] / h, b[2] / w, b[3] / h];
+      // (the box is in image rows: only for a texture uploaded unflipped, as Phaser 3's are)
+      if (b && !b[5] && (b[2] - b[0]) * (b[3] - b[1]) < 0.8 * w * h) t = [b[0] / w, b[1] / h, b[2] / w, b[3] / h];
     }
     frame._pkrTrim = t;
   }

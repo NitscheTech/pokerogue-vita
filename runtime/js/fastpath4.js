@@ -18,6 +18,10 @@
 // 7. Animation removal listeners: a sprite's AnimationState in a set, not the manager's list (1.1.22).
 // 8. Object setup: canvas pool, display list and container membership, array removal, text styles (1.1.23).
 // 9. Tweens: the common case of Tween.update and TweenData.update in C (Phaser 3.90's fast path 19, 1.2.1).
+// 10. Covered objects: what a full-screen menu hides isn't drawn (Phaser 3.90's fast path 20, 1.2.2).
+// 11. Trimmed quads: mostly transparent images drawn as their visible part (Phaser 3.90's, 1.2.2).
+// 12. EventEmitter.emit in C (Phaser 3.90's fast path 17, 1.2.2).
+// 13. The input plugin's object list kept with sets (Phaser 3.90's fast path 21, 1.2.2).
 //
 // localStorage PKR_FASTPATH=0 turns all of them off (as for Phaser 3), PKR_FP4_<name>=0 one of them.
 (function (g) {
@@ -283,7 +287,170 @@
       if (tex && this._pkrSig && this.renderer && rt.textReuse !== false && textCachePut(this._pkrSig, tex, this.renderer)) src.glTexture = null;
       return origPreDestroy.call(this);
     };
+    installRexHook();
     N.log("[fastpath4] texts: drawn when rendered");
+
+    // 6b. The same for rex's BBCodeText (Phaser 3.90's fast path 4b; the game's phaser4-rex-plugins
+    //     4.2 updateText is 1.80's: lays out the lines with canvasText.updatePenManager, sizes, draws
+    //     and uploads with canvasToTexture). The game's rich text (menu options, the party screen's
+    //     item lists) changes a new one ~5 times in a row before reading its width; the item
+    //     transfer list makes ~10 each time it scrolls (~385 ms a press on the Vita, log200). A
+    //     change only marks the text: it is measured (rex's own code, drawing switched off) when its
+    //     size or lines are first read, and drawn and uploaded when rendered, or given the texture a
+    //     destroyed text with the same inputs left. Patched when the game registers the plugin
+    //     (window.RexPlugins.GameObjects.BBCodeText, set when its module loads).
+    function installRexHook() {
+      const PM = P.Plugins && P.Plugins.PluginManager && P.Plugins.PluginManager.prototype;
+      const origReg = PM && PM.registerGameObject;
+      if (typeof origReg !== "function") return;
+      PM.registerGameObject = function (key) {
+        if (key === "rexBBCodeText" && !rt.rexTextPatched) {
+          const ns = g.RexPlugins && g.RexPlugins.GameObjects;
+          const ok = patchRexText(ns && ns.BBCodeText);
+          N.log("[fastpath4] rex BBCodeText: " + (ok ? "drawn when rendered" : "left as it is (not the code this was written for)"));
+        }
+        return origReg.apply(this, arguments);
+      };
+      rt.patchRexText = patchRexText; // tests
+    }
+    const rexStats = { updates: 0, measures: 0, draws: 0, reused: 0 };
+    rt.rexTextStats = () => Object.assign({}, rexStats);
+    function patchRexText(BB) {
+      const RTP = BB && BB.prototype && Object.getPrototypeOf(BB.prototype);
+      if (!RTP || Object.prototype.hasOwnProperty.call(RTP, "_pkrLazy") || typeof RTP.updateText !== "function" ||
+          typeof RTP.renderWebGL !== "function" || typeof RTP.preDestroy !== "function") return false;
+      // The game's code is compiled without its source: where it can't be read, the shape is
+      // checked (these methods, and on first use the text's canvasText, see usable).
+      const src = Function.prototype.toString.call(RTP.updateText);
+      if (/\[native code\]/.test(src)) {
+        if (RTP.updateText.length !== 1 || typeof RTP.setText !== "function" || typeof RTP.setPadding !== "function" ||
+            typeof RTP.getWrappedText !== "function" || typeof BB.prototype.setDelimiters !== "function") return false;
+      } else if (!/updatePenManager/.test(src) || !/canvasToTexture/.test(src)) return false;
+      // The size becomes accessors that measure first while a change is pending: only if they are
+      // plain data properties further up (Phaser's ComputedSize and Origin components).
+      const descOf = (k) => { for (let p = RTP; p; p = Object.getPrototypeOf(p)) { const d = Object.getOwnPropertyDescriptor(p, k); if (d) return d; } return null; };
+      if (sizeKeys.some((k) => { const d = descOf(k); return d && !("value" in d); })) return false;
+      let shapeOk = null; // canvasText checked on the first text
+      const usable = (t) => {
+        if (shapeOk === null) {
+          const ct = t.canvasText;
+          if (!ct) return false;
+          shapeOk = typeof ct.updatePenManager === "function" && typeof ct.draw === "function" && "linesWidth" in ct &&
+            !!t.style && typeof t.style.toJSON === "function" && !!t.padding;
+          if (!shapeOk) N.log("[fastpath4] rex BBCodeText: its text layout isn't the one expected; left as it is");
+        }
+        return shapeOk;
+      };
+      const origUpdate = RTP.updateText, origRender = RTP.renderWebGL, origPreDestroyRex = RTP.preDestroy;
+      RTP._pkrLazy = true;
+      for (const k of sizeKeys) {
+        const store = "_pkrR_" + k, d = descOf(k);
+        RTP[store] = d ? d.value : undefined;
+        Object.defineProperty(RTP, k, {
+          configurable: true, enumerable: true,
+          get() { if (this._pkrRexMeasure) rexMeasure(this); return this[store]; },
+          set(v) { this[store] = v; },
+        });
+      }
+      // So do the methods that read the laid-out lines (not canvasText itself: the constructor sets
+      // its link cursor style through it, after the first setText).
+      for (const k of ["getWrappedText", "getPlainText", "getText", "copyPenManager", "getPenManager", "setInteractive",
+        "drawAreaBounds", "getHitArea"]) {
+        const f = RTP[k];
+        if (typeof f !== "function") continue;
+        RTP[k] = function () { if (this._pkrRexMeasure) rexMeasure(this); return f.apply(this, arguments); };
+      }
+      for (let p = RTP; p; p = Object.getPrototypeOf(p)) {
+        const d = Object.getOwnPropertyDescriptor(p, "contentHeight");
+        if (!d) continue;
+        if (typeof d.get === "function") {
+          const get = d.get;
+          Object.defineProperty(RTP, "contentHeight", { configurable: true, enumerable: d.enumerable, set: d.set,
+            get() { if (this._pkrRexMeasure) rexMeasure(this); return get.call(this); } });
+        }
+        break;
+      }
+      // rex's updateText with the canvas's drawing calls switched off and the upload skipped.
+      function rexMeasure(t, useTex) {
+        rexStats.measures++;
+        t._pkrRexMeasure = false;
+        const wrap = t._pkrRexWrap;
+        t._pkrRexWrap = false;
+        const ctx = t.context, real = ctx._n, fsrc = t.frame && t.frame.source;
+        const tex = useTex || (fsrc && fsrc.glTexture) || null;
+        const r = t.renderer;
+        let stub = stubs.get(real);
+        if (!stub) stubs.set(real, (stub = measureStub(real)));
+        ctx._n = stub;
+        // (rex tags the texture it gets for a WebGL debugger, so a text without one yet gets a
+        // stand-in for the call, then none again.)
+        r.canvasToTexture = () => tex || {};
+        try { origUpdate.call(t, wrap); } finally {
+          ctx._n = real;
+          delete r.canvasToTexture;
+          if (fsrc) fsrc.glTexture = tex;
+        }
+      }
+      // The inputs of a draw: rex's drawing is deterministic in its text, style (all of it, as
+      // toJSON lists it), padding and lines' scroll. Texts with images are not kept.
+      function rexSignature(t) {
+        if (typeof t._text !== "string" || t._imageManager || !t.style || typeof t.style.toJSON !== "function" || !t.padding) return null;
+        let style;
+        try { style = JSON.stringify(t.style.toJSON()); } catch (e) { return null; }
+        const p = t.padding;
+        return ["rex", t.type, t._text, style, p.left, p.right, p.top, p.bottom, t._scrollY, rt.fontGeneration | 0].join("\u0001");
+      }
+      function rexDraw(t) {
+        rexStats.draws++;
+        const fsrc = t.frame && t.frame.source;
+        const sig = fsrc && rt.textReuse !== false ? rexSignature(t) : null;
+        if (sig && !fsrc.glTexture) {
+          const tex = textCacheTake(sig);
+          if (tex) {
+            rexMeasure(t, tex); // sizes the canvas and takes tex as the text's texture
+            if (t.canvas.width === tex.width && t.canvas.height === tex.height) { rexStats.reused++; t._pkrSig = sig; return; }
+            // a different size after all: draw into it
+          }
+        }
+        const wrap = t._pkrRexWrap;
+        t._pkrRexWrap = false;
+        t._pkrRexMeasure = false;
+        origUpdate.call(t, wrap);
+        t._pkrSig = sig;
+      }
+      RTP.updateText = function updateText(runWrap) {
+        const ctx = this.context;
+        if (!textsOn || rt.lazyRexText === false || !this.renderer || !this.renderer.gl || !ctx || !ctx._n || !usable(this)) {
+          const pending = this._pkrRexWrap; // lines not laid out since an earlier change
+          this._pkrRexDraw = this._pkrRexMeasure = this._pkrRexWrap = false;
+          this._pkrSig = null;
+          return origUpdate.call(this, runWrap === undefined || !!runWrap || !!pending);
+        }
+        rexStats.updates++;
+        if (runWrap === undefined || runWrap) this._pkrRexWrap = true;
+        this._pkrRexDraw = true;
+        this._pkrSig = null;
+        this._pkrRexMeasure = true;
+        // an interactive text's hit area is sized here: measured at once
+        if (this.input || rt.lazyMeasure === false) rexMeasure(this);
+        return this;
+      };
+      RTP.renderWebGL = function WebGLRenderer(renderer, s) {
+        if (s._pkrRexDraw) {
+          s._pkrRexDraw = false;
+          rexDraw(s);
+        }
+        return origRender.apply(this, arguments);
+      };
+      RTP.preDestroy = function preDestroy() {
+        const fsrc = this.frame && this.frame.source, tex = fsrc && fsrc.glTexture;
+        this._pkrRexMeasure = false; // nothing reads its size any more
+        if (textsOn && tex && this._pkrSig && !this._pkrRexDraw && this.renderer && textCachePut(this._pkrSig, tex, this.renderer)) fsrc.glTexture = null;
+        return origPreDestroyRex.apply(this, arguments);
+      };
+      rt.rexTextPatched = true;
+      return true;
+    }
   }
 
   if (N.p4RenderSetup && RNs.TexturerImage && RNs.TransformerImage) {
@@ -686,7 +853,7 @@
   //    a third of it in CanvasPool's scans for each text's canvas and its style's measuring canvas).
   //    Installed for good; each only while Phaser's code is the one checked. PKR_FP4_setup=0 in
   //    localStorage leaves Phaser's.
-  const setupStats = { canvasTexturesSkipped: 0, styles: 0, metricsHits: 0, lazyCopies: 0 };
+  const setupStats = { canvasTexturesSkipped: 0, styles: 0, metricsHits: 0, lazyTextures: 0, lazyCopies: 0 };
   rt.fp4SetupStats = () => Object.assign({}, setupStats); // tests
   const CP = P.Display && P.Display.Canvas && P.Display.Canvas.CanvasPool;
   const DLP = GO.DisplayList && GO.DisplayList.prototype, AU = P.Utils.Array, WRP = W.WebGLRenderer.prototype;
@@ -799,6 +966,43 @@
         r.setTextureFilter = function (t) { return t ? filter.apply(this, arguments) : this; };
         try { return origAddCanvas.apply(this, arguments); } finally { delete r.createCanvasTexture; delete r.setTextureFilter; }
       };
+    }
+
+    // 8d. A canvas texture's pixel copy (Phaser 3.90's fast path 6c; Phaser 4's CanvasTexture is
+    //     the same): its constructor reads the whole canvas back (getImageData) and keeps the copy
+    //     (imageData, data, buffer, pixels) for its pixel methods, which PokeRogue never calls; a
+    //     large one was 7 MB of memory nothing read (log207). The copy is made when one of those
+    //     four is first read, at the size the texture was made with; update() sets them as before.
+    //     While the fast paths are off, Phaser's.
+    const CTX = P.Textures && P.Textures.CanvasTexture;
+    if (CTX && /imageData=this\.context\.getImageData\(0,\s*0,/.test(String(CTX))) {
+      const addCanvas = TMP.addCanvas, tiny = () => new g.ImageData(1, 1);
+      const KEYS = ["imageData", "data", "buffer", "pixels"];
+      TMP.addCanvas = function (key, source) {
+        const ctx = on && rt.lazyCanvasCopy !== false && source && typeof source.getContext === "function" ? source.getContext("2d") : null;
+        if (!ctx || typeof ctx.getImageData !== "function" || Object.prototype.hasOwnProperty.call(ctx, "getImageData"))
+          return addCanvas.apply(this, arguments);
+        ctx.getImageData = tiny; // the constructor's read-back
+        let tex;
+        try { tex = addCanvas.apply(this, arguments); } finally { delete ctx.getImageData; }
+        if (!tex || !(tex instanceof CTX)) return tex;
+        const v = {};
+        let loaded = false;
+        const load = () => {
+          if (loaded) return;
+          loaded = true;
+          setupStats.lazyCopies++;
+          const id = tex.context.getImageData(0, 0, tex.width, tex.height);
+          v.imageData = id, v.data = id.data, v.buffer = id.data.buffer, v.pixels = new Uint32Array(id.data.buffer);
+        };
+        for (const k of KEYS)
+          Object.defineProperty(tex, k, { configurable: true, enumerable: true,
+            get() { load(); return v[k]; },
+            set(x) { loaded = true; v[k] = x; } });
+        setupStats.lazyTextures++;
+        return tex;
+      };
+      rt.canvasCopySwap = true; // tests
     }
 
     // 8c. Display list and container membership: Phaser checks membership by scanning the scene's
@@ -1086,6 +1290,280 @@
     } else N.log("[fastpath4] tweens: Phaser's tween states changed; its own code runs");
   }
 
+  // 10. Covered objects (Phaser 3.90's fast path 20, js/fastpath.js): PokeRogue's menus (party,
+  //     summary, starter select, egg gacha and list...) are screen-filling opaque images over the
+  //     battle, which goes on being drawn underneath: JS and GPU work for pixels the menu paints
+  //     over (log319: the party screen at ~20 fps, GPU 30-36 ms a frame). When a top-level child of
+  //     the scene holds an image that covers the whole camera view and hides what is under it
+  //     (alpha 1 down its containers, normal blending, Phaser's own render nodes, multiply tint, no
+  //     lighting, mask, filters, rotation or crop, every texel of its frame at alpha 255 by
+  //     src/gl.c's map), the top-level children before it aren't drawn. Of those, the interactive
+  //     ones still go in the camera's render list, in drawing order (the input plugin orders the
+  //     objects under the pointer by it). The image is looked for every COVER_SEARCH frames (a
+  //     menu's first frames are drawn in full) and checked again every frame. PKR_FP4_covers=0 or
+  //     PKR_COVER=0 in localStorage: off.
+  const alphaBox = N.alphaBox, TMC = GO.Components.TransformMatrix;
+  const camNode = W.RenderNodes && W.RenderNodes.Camera && W.RenderNodes.Camera.prototype;
+  const IPP = P.Input && P.Input.InputPlugin && P.Input.InputPlugin.prototype;
+  let coverOff = false;
+  try { coverOff = g.localStorage.getItem("PKR_COVER") === "0"; } catch (e) { /* keep */ }
+  if (alphaBox && RP && camNode && IPP && P.Geom && P.Geom.Rectangle && !coverOff) {
+    const renderJS = RP.render, COVER_SEARCH = 30;
+    const coverStats = { frames: 0, skipped: 0 };
+    rt.coverStats = () => Object.assign({}, coverStats);
+    const tmpA = new TMC(), tmpB = new TMC(), tmpRect = new P.Geom.Rectangle();
+    const frameOpaque = (frame) => {
+      if (frame._pkrOpaque !== undefined) return frame._pkrOpaque;
+      const tex = frame.source && frame.source.glTexture;
+      if (!tex || !tex.webGLTexture) return false;
+      const b = alphaBox(tex.webGLTexture, frame.cutX, frame.cutY, frame.cutWidth, frame.cutHeight);
+      return (frame._pkrOpaque = !!(b && b[4]) && !frame.rotated);
+    };
+    const own = (o) => { // drawn by Phaser's own render nodes
+      const c = o.customRenderNodes;
+      if (c) for (const k in c) if (c[k]) return false;
+      return true;
+    };
+    const filtered = (o) => {
+      const f = o.filters;
+      return !!f && (f.internal.getActive().length > 0 || f.external.getActive().length > 0);
+    };
+    // What doesn't change while an object keeps its frame: kept on it (_pkrCov*).
+    const coverKind = (o) => {
+      const f = o.frame;
+      if (o._pkrCovF === f) return o._pkrCovOk;
+      const t = o.type;
+      const ok = (t === "Image" || t === "Sprite" || t === "NineSlice") && !!f && f.cutWidth >= 64 && f.cutHeight >= 64 && frameOpaque(f);
+      // a frame whose texture isn't uploaded yet gets judged again
+      if (ok || (f && f._pkrOpaque !== undefined) || t !== "Image" && t !== "Sprite" && t !== "NineSlice") o._pkrCovF = f, o._pkrCovOk = ok;
+      return ok;
+    };
+    // o hides everything drawn before it by this camera (see above).
+    const covers = (o, camera) => {
+      if (!coverKind(o) || !o.scene || !o.willRender(camera) || o.mask || filtered(o) || !own(o) || o.isCropped ||
+          o.blendMode !== 0 || (o.tintMode !== undefined && o.tintMode !== 0) || o.lighting) return false;
+      if (o.alphaTopLeft !== undefined ? !(o._alphaTL === 1 && o._alphaTR === 1 && o._alphaBL === 1 && o._alphaBR === 1) : o.alpha !== 1) return false;
+      for (let p = o.parentContainer; p; p = p.parentContainer)
+        if (!p.willRender(camera) || p.alpha !== 1 || (p.blendMode !== -1 && p.blendMode !== 0) || p.mask || filtered(p)) return false;
+      const m = o.getWorldTransformMatrix(tmpA, tmpB);
+      if (Math.abs(m.b) > 1e-9 || Math.abs(m.c) > 1e-9) return false;
+      const b = o.getBounds(tmpRect), v = camera.worldView;
+      // off whole pixels, pixel rounding may move it by up to one
+      const tol = Number.isInteger(b.x) && Number.isInteger(b.y) ? 0 : 1;
+      return b.x <= v.x - tol && b.y <= v.y - tol && b.x + b.width >= v.x + v.width + tol && b.y + b.height >= v.y + v.height + tol;
+    };
+    // The last cover in drawing order: the top of a reverse walk.
+    const findCover = (list, camera) => {
+      for (let i = list.length - 1; i >= 0; i--) {
+        const o = list[i];
+        if (!o.willRender(camera)) continue;
+        if (o.type === "Container" && o.list) {
+          if (o.mask || filtered(o)) continue; // (what it holds is drawn through them)
+          const c = findCover(o.list, camera);
+          if (c) return c;
+        } else if (covers(o, camera)) return o;
+      }
+      return null;
+    };
+    // What the renderer adds to the render list, for the children not drawn.
+    const listSkipped = (list, camera) => {
+      for (let i = 0; i < list.length; i++) {
+        const o = list[i];
+        if (!o.willRender(camera)) continue;
+        camera.addToRenderList(o);
+        if (o.type === "Container" && o.list) listSkipped(o.list, camera);
+      }
+    };
+    // Only the input plugin reads the render list (sortGameObjects: which of the objects under a
+    // pointer is on top, by their order in it), so of the children not drawn only the interactive
+    // ones need to be there, in drawing order.
+    const listInteractive = (scene, children, k, camera) => {
+      const inp = scene.sys.input, il = inp && inp._list;
+      if (!Array.isArray(il)) {
+        for (let i = 0; i < k; i++) {
+          camera.addToRenderList(children[i]);
+          if (children[i].type === "Container" && children[i].list) listSkipped(children[i].list, camera);
+        }
+        return;
+      }
+      let found = null;
+      for (let j = 0; j < il.length; j++) {
+        const o = il[j];
+        if (!o.willRender(camera)) continue;
+        const path = [];
+        let top = o, ok = true;
+        while (top.parentContainer) {
+          const p = top.parentContainer;
+          if (!p.willRender(camera)) { ok = false; break; }
+          path.push(p.list.indexOf(top));
+          top = p;
+        }
+        if (!ok) continue;
+        const t = children.indexOf(top);
+        if (t < 0 || t >= k) continue;
+        path.push(t);
+        (found || (found = [])).push([path.reverse(), o]);
+      }
+      if (!found) return;
+      if (found.length > 1) found.sort((a, b) => {
+        const p = a[0], q = b[0];
+        for (let i = 0; i < p.length && i < q.length; i++) if (p[i] !== q[i]) return p[i] - q[i];
+        return p.length - q.length; // a container before what it holds
+      });
+      for (let i = 0; i < found.length; i++) camera.addToRenderList(found[i][1]);
+    };
+    const render = function render(scene, children, camera) {
+      if (this.contextLost || !Array.isArray(children) || children.length < 2 || camera.scrollX !== 0 || camera.scrollY !== 0 ||
+          camera.alpha !== 1 || camera.rotation !== 0 || camera.mask || camera.forceComposite || filtered(camera))
+        return renderJS.call(this, scene, children, camera);
+      let c = camera._pkrCover;
+      if (c && (c.scene !== scene || !covers(c, camera))) c = null;
+      if (!(camera._pkrCoverIn > 0)) {
+        camera._pkrCoverIn = COVER_SEARCH;
+        c = findCover(children, camera);
+      }
+      camera._pkrCoverIn--;
+      camera._pkrCover = c;
+      if (!c) return renderJS.call(this, scene, children, camera);
+      let top = c;
+      while (top.parentContainer) top = top.parentContainer;
+      const k = children.indexOf(top);
+      if (k <= 0) return renderJS.call(this, scene, children, camera);
+      coverStats.frames++;
+      coverStats.skipped += k;
+      listInteractive(scene, children, k, camera);
+      return renderJS.call(this, scene, children.slice(k), camera);
+    };
+    offer("covers", [
+      [renderJS, "724712b1", "WebGLRenderer.render"], [camNode.run, "aa1ef78b", "RenderNodes.Camera.run"],
+      [CamP.preRender, "11a537ba", "Camera.preRender"], [BaseCamP.addToRenderList, "1cf57af1", "BaseCamera.addToRenderList"],
+      [IPP.sortGameObjects, "bb42ca17", "InputPlugin.sortGameObjects"],
+    ], [[RP, "render", render]]);
+    rt.coverFind = (list, camera) => findCover(list, camera); // probes
+  }
+
+  // 11. Trimmed quads (Phaser 3.90's, js/fastpath.js; src/fastpath4.c try_trim): a large, mostly
+  //     transparent image (the arena's ground layers: 1920x792 on screen, 5-13% visible) is drawn as
+  //     the part of its quad that can have visible texels. Decided here once per batch handler (its
+  //     shader must draw a transparent texel as nothing: Phaser's BatchHandlerQuad, or the game's
+  //     FieldSpriteBatchHandler while its shader addition is the one checked, which changes a colour
+  //     only where alpha > 0) and once per frame (its box of visible texels by src/gl.c's map, when
+  //     under 80% of it; Phaser 4 samples textures uploaded flipped, which the map says).
+  //     localStorage PKR_TRIM=0: off.
+  let trimFn = null;
+  if (N.p4TrimSetup && alphaBox && renderOn) {
+    let trimOff = false;
+    try { trimOff = g.localStorage.getItem("PKR_TRIM") === "0"; } catch (e) { /* keep */ }
+    const BHQClass = W.RenderNodes.BatchHandlerQuad;
+    const hash = (t) => {
+      let h = 0x811c9dc5;
+      for (let i = 0; i < t.length; i++) h = Math.imul(h ^ t.charCodeAt(i), 16777619);
+      return (h >>> 0).toString(16);
+    };
+    const FIELD_PROCESS = ["608f08e"]; // the game's FieldSpriteEffects fragmentProcess (2026-12-12): only touches alpha > 0, from the pixel's own uv
+    const handlerOk = (bh) => {
+      if (bh.constructor === BHQClass) return true;
+      if (bh.name !== "FieldSpriteBatchHandler" || !bh.programManager) return false;
+      const a = bh.programManager.getAddition && bh.programManager.getAddition("FieldSpriteEffects");
+      const fp = a && a.additions && a.additions.fragmentProcess;
+      if (typeof fp !== "string") return false;
+      const ok = FIELD_PROCESS.includes(hash(fp));
+      if (!ok) N.log("[fastpath4] trim: the game's field shader changed (" + hash(fp) + "); its sprites are drawn whole");
+      return ok;
+    };
+    const trimInfo = (bh, frame) => {
+      if (bh._pkrTrim === undefined) bh._pkrTrim = handlerOk(bh);
+      if (frame._pkrTrim !== undefined) return;
+      let t = false;
+      const tex = frame.source && frame.source.glTexture, w = frame.cutWidth, h = frame.cutHeight;
+      if (tex && tex.webGLTexture && !frame.rotated && w >= 32 && h >= 32) {
+        const b = alphaBox(tex.webGLTexture, frame.cutX, frame.cutY, w, h);
+        // under 80% of the frame: worth the four extra multiplications. Rows count from the
+        // image's bottom, as Phaser 4's quad (P0 to P1) and v run on its flipped upload
+        // (tests/phaser4 checks it on an image whose box isn't symmetric)
+        if (b && b[5] && (b[2] - b[0]) * (b[3] - b[1]) < 0.8 * w * h) t = [b[0] / w, 1 - b[3] / h, b[2] / w, 1 - b[1] / h];
+      }
+      frame._pkrTrim = t;
+    };
+    if (trimOff) N.log("[fastpath4] trim: off (localStorage)");
+    else trimFn = trimInfo;
+    rt.trimInfo = trimInfo; // tests
+  }
+
+  // 12. eventemitter3's emit in C (Phaser 3.90's fast path 17; src/fastpath.c js_ee_emit, the same
+  //     calls in the same order). Phaser 4.2.1's emit is the same code; ~20 events per battle frame.
+  //     Only while events are stored under plain names (the native emit looks them up so).
+  let EEP = P.Events && P.Events.EventEmitter && P.Events.EventEmitter.prototype;
+  while (EEP && !Object.prototype.hasOwnProperty.call(EEP, "emit")) EEP = Object.getPrototypeOf(EEP);
+  if (EEP && N.emitSetup) {
+    let plain = false;
+    try { const ee = new P.Events.EventEmitter(); ee.on("x", () => {}); plain = !!(ee._events && ee._events.x); } catch (e) { /* no */ }
+    if (plain) {
+      const nat = N.emitSetup([]); // no empty listeners to skip: Phaser 4 has no WebGLPipeline
+      offer("emit", [[EEP.emit, "121ba79b", "EventEmitter.emit"]], [[EEP, "emit", nat]]);
+      rt.emitSwap = [[EEP, "emit", EEP.emit, nat]]; // scripts/probe_verify_emit.js
+    }
+  }
+
+  // 13. The input plugin's object list (Phaser 3.90's fast path 21; Phaser 4.2.1's preUpdate and
+  //     queueForInsertion are the same code): an object made interactive is queued only if it isn't
+  //     in the pending list or the list, each checked with indexOf, and each one removed is found
+  //     with indexOf and spliced out; the game's item bar remakes its ~46 interactive icons at every
+  //     item change, over a list of hundreds (~250 ms on the Vita, log209). Here membership is kept
+  //     in sets (rebuilt whenever something else changed the arrays, or the group was switched) and
+  //     removals done in one pass; the lists, their order and the clear() calls are Phaser's.
+  const IPL = P.Input && P.Input.InputPlugin && P.Input.InputPlugin.prototype, IEV = P.Input && P.Input.Events;
+  let inputEpoch = 0;
+  if (IPL && IEV && IEV.PRE_UPDATE) {
+    const sets = (p) => {
+      let s = p._pkrSets;
+      if (!s || s.epoch !== inputEpoch) {
+        if (!s) Object.defineProperty(p, "_pkrSets", { value: null, writable: true });
+        p._pkrSets = s = { epoch: inputEpoch, list: null, listLen: -1, pendArr: null, pendLen: -1 };
+      }
+      if (s.list !== p._list || s.listLen !== p._list.length) s.list = p._list, s.listLen = p._list.length, s.inList = new Set(p._list);
+      if (s.pendArr !== p._pendingInsertion || s.pendLen !== p._pendingInsertion.length)
+        s.pendArr = p._pendingInsertion, s.pendLen = p._pendingInsertion.length, s.pend = new Set(p._pendingInsertion);
+      return s;
+    };
+    const queueForInsertion = function queueForInsertion(child) {
+      const s = sets(this);
+      if (!s.pend.has(child) && !s.inList.has(child)) {
+        this._pendingInsertion.push(child);
+        s.pend.add(child), s.pendLen++;
+      }
+      return this;
+    };
+    const preUpdate = function preUpdate() {
+      this.pluginEvents.emit(IEV.PRE_UPDATE);
+      const removeList = this._pendingRemoval, insertList = this._pendingInsertion;
+      if (removeList.length === 0 && insertList.length === 0) return;
+      const s = sets(this);
+      let current = this._list;
+      if (removeList.length) {
+        const gone = new Set(), cleared = [];
+        for (let i = 0; i < removeList.length; i++) {
+          const o = removeList[i];
+          if (s.inList.has(o) && !gone.has(o)) gone.add(o), cleared.push(o);
+        }
+        if (gone.size) {
+          current = current.filter((o) => !gone.has(o));
+          for (const o of gone) s.inList.delete(o);
+          for (let i = 0; i < cleared.length; i++) this.clear(cleared[i], true);
+        }
+        this._pendingRemoval.length = 0;
+      }
+      const inserted = insertList.splice(0);
+      this._list = current.concat(inserted);
+      for (let i = 0; i < inserted.length; i++) s.inList.add(inserted[i]);
+      s.list = this._list, s.listLen = this._list.length;
+      s.pend = new Set(), s.pendArr = this._pendingInsertion, s.pendLen = 0;
+    };
+    offer("inputList", [
+      [IPL.preUpdate, "abdffa88", "InputPlugin.preUpdate"], [IPL.queueForInsertion, "16b94584", "InputPlugin.queueForInsertion"],
+    ], [[IPL, "preUpdate", preUpdate], [IPL, "queueForInsertion", queueForInsertion]]);
+  }
+
   let on = false;
   rt.fastpath4 = {
     groups,
@@ -1094,9 +1572,11 @@
     set(v) {
       on = !!v;
       textsOn = on;
+      inputEpoch++; // group 13's sets: rebuilt from the arrays
       for (const gr of groups) for (const [o, k, orig, fast] of gr.swaps) o[k] = on ? fast : orig;
       if (renderOn) N.p4RenderEnable(on);
+      if (trimFn) N.p4TrimSetup(on ? trimFn : null);
     },
   };
-  N.log("[fastpath4] ready: " + (groups.map((gr) => gr.name).join(", ") || "none"));
+  N.log("[fastpath4] ready: " + (groups.map((gr) => gr.name).join(", ") || "none") + (trimFn ? " | trimmed quads" : ""));
 })(globalThis);

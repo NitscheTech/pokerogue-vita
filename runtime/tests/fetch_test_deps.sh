@@ -9,6 +9,9 @@
 # - rex's BBCodeText plugin (phaser3-rex-plugins 1.80.20, MIT), the version PokeRogue uses:
 #   tests/phaser/ checks js/fastpath.js's lazy drawing of it against its own. One file of the npm
 #   package (the whole package is ~100 MB), through jsDelivr's npm mirror.
+# - rex's BBCodeText plugin for Phaser 4 (phaser4-rex-plugins 4.2.0, MIT), the game's since 2026-12:
+#   tests/phaser4/ checks js/fastpath4.js's lazy drawing of it. jsDelivr refuses the package (over
+#   its size limit), so one file of the npm tarball (29 MB).
 # - PokeRogue's own shaders (scripts/fetch_pokerogue_shaders.sh): tests/shaders/ compares them with
 #   js/webgl.js's rewrites, pixel for pixel.
 set -euo pipefail
@@ -44,6 +47,17 @@ if [ ! -f third_party/test/rexbbcodetextplugin.js ]; then
   curl -sfL "https://cdn.jsdelivr.net/npm/phaser3-rex-plugins@$REX/dist/rexbbcodetextplugin.min.js" -o third_party/test/rexbbcodetextplugin.js.part
   echo "$REX_SHA256  third_party/test/rexbbcodetextplugin.js.part" | sha256sum -c --quiet
   mv third_party/test/rexbbcodetextplugin.js.part third_party/test/rexbbcodetextplugin.js
+fi
+
+REX4=4.2.0
+REX4_SHA256=62210993e39b0ca8cb70eecc60fa1b222edb6cf8c6ac9106aa71ef50a9641919
+if [ ! -f third_party/test/rexbbcodetextplugin4.js ]; then
+  tmpr=$(mktemp -d)
+  curl -sfL "https://registry.npmjs.org/phaser4-rex-plugins/-/phaser4-rex-plugins-$REX4.tgz" -o "$tmpr/rex.tgz"
+  echo "$REX4_SHA256  $tmpr/rex.tgz" | sha256sum -c --quiet
+  tar -xzf "$tmpr/rex.tgz" -C "$tmpr" package/dist/rexbbcodetextplugin.min.js
+  mv "$tmpr/package/dist/rexbbcodetextplugin.min.js" third_party/test/rexbbcodetextplugin4.js
+  rm -rf "$tmpr"
 fi
 
 # PokeRogue's shaders: the same pinned copies the dev build's benchmark uses.

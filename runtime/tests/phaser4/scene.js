@@ -211,6 +211,14 @@ class TestScene extends Phaser.Scene {
   }
 }
 
+const OPAQUE_PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAgElEQVR42u3YMREAIAwEwciJiIhFDq7AAdSELShTsNXNR+ZYpzerju/1+wAAAAAAAAA+Buj+wds9AAAAAAAA8DOAEgQAAAAAAADsAUoQAAAAAAAAsAcoQQAAAAAAAMAeoAQBAAAAAAAAe4ASBAAAAAAAAOwBShAAAAAAAABoB7ABq8Jx8LibvVIAAAAASUVORK5CYII=";
+// (64x64, every texel opaque: a cover for js/fastpath4.js 10)
+const TRIM_PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAIAAAABACAYAAADS1n9/AAADpElEQVR42u3SIavyCgCH8ZeBoFhsNpvNdtppp73tbfcTrKysDC4rgzEOLJyVnTA4rKwMm81ms9m8MBgIE0E2GAwERZAJz/0QN3n5/z7Cw/Prl4iIiIiIiIiIiIiIiIiIiIiIiIjI/9g/5t9+YXqU5icH84vK/OZk/nA2MxpzSWuu6Mw1F3PD1dxyN3c8zD1PswTziGHWDMyOoXljbPao6KsNYHl+YX1SWl8crG8q64eTlXG2ljTWitZa01kbLtaWq7Xjbu15WCVP6whWjWF1DKwbQ6tnbBka4OUGsD/9wv6itL852D9UdsbJXnK2VzT2mtbe0NlbLvaOq73nbpc87CNPuwa7w7BvDOyeoW0wtkca4OUGcL78wvmmdH44OBmVs+TkrDg7axpnQ+ts6ZwdF2fP1Sm5O0ceTs3T6cC5YTg9A8dg6IwYOxMN8HIDuN9+4f5QuhkHd0nlrji5a87uhsbd0ro7OnfPxS25ukfubs3D7Xi6N3B7DNdg4I4YuhPG7lQDvNwA3o9feBmlt+Tgrai8NSdvw9nb0ng7Wm9P55VcvCNXr+budTy8G0+vB8/A8EYMvAlDb8rYm2mAlxsgyPwiWFIGKw7BmirYcAq2nIMdTbCnDUq64MglqLkGHffgxiPoeQYGBCOMYMIgmDIMZoyDuQZ4uQHCpV+EK8pwzSHcUIVbTuGOc7inCUva8EgX1lzCjmt44x72PEKDZziCcIIRThmEM4bhnHG40AAvN0C08otoTRltOERbqmjHKdpzjkqa6Egb1XRRxyW6cY167pHBIxrxjCYQTTGiGYNozjBaMI7eNMDLDRCv/SLeUMZbDvGOKt5zikvO8ZEmrmnjji6+cYl7rrHBPR7xiCc84ynEM4x4ziBeMIzfGMfvGuDlBkg2fpFsKZMdh2RPlZSckiPnpKZJOtrkRpf0XBKDazLinkx4JFOeyQySOUayYJC8MUzeGScfGuDlBki3fpHuKNM9h7SkSo+c0ppz2tGkN9q0p0sNLumIazrhnk55pDOe6RzSBUb6xiB9Z5h+ME5/a4CXGyDb+UW2p8xKDtmRKqs5ZR3n7EaT9bSZQZeNuGQTrtmUezbjkc15ZgvI3jCydwbZB8PsN+PsjwZ4uQHyvV/kJWV+5JDXVHnHKb9xznua3KDNR3T5hEs+5ZrPuOdzHvmCZ/4G+TtG/sEg/80w/8M4/0sDiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIjIf/Qv9TgOfJxyyN0AAAAASUVORK5CYII=";
+// (mostly transparent: trimmed quads, js/fastpath4.js 11)
+const addBase64 = (scene, key, data) => new Promise((res) => {
+  scene.textures.once("addtexture-" + key, res);
+  scene.textures.addBase64(key, data);
+});
 const nextFrames = (game, n) => new Promise((res) => {
   let k = 0;
   const f = () => { if (++k >= n) { game.events.off("postrender", f); res(); } };
@@ -480,6 +488,229 @@ async function run() {
     const diff = own.findIndex((l, i) => l !== fast[i]);
     report("phaser4: tweens step as Phaser steps them", groups.includes("tweens") && nat !== plain && own.length > 100 && own.length === fast.length && diff < 0 && inC >= 200,
       diff < 0 ? own.length + " lines, " + inC + " steps in C" : "line " + diff + ": " + own[diff] + " vs " + fast[diff]);
+  }
+  // Trimmed quads (js/fastpath4.js 11, src/fastpath4.c try_trim): mostly transparent images drawn
+  // as the part of their quads with visible texels give the same screen as the whole quads (alone,
+  // flipped, translucent, in a container), and were drawn trimmed.
+  {
+    const gl = game.renderer.gl, cam = scene.cameras.main;
+    await addBase64(scene, "trim-test", TRIM_PNG);
+    const shown = scene.children.list.filter((o) => o.visible);
+    shown.forEach((o) => o.setVisible(false));
+    const cont = scene.add.container(0, 0);
+    const a = scene.make.image({ x: 200, y: 110, key: "trim-test" }, false).setScale(3);
+    const b = scene.make.image({ x: 500, y: 300, key: "trim-test" }, false).setFlipX(true).setScale(2, 3);
+    cont.add([a, b]);
+    const top = scene.add.image(700, 100, "trim-test").setScale(2).setAlpha(0.8);
+    const shot = () => new Promise((res) => game.events.once("postrender", () => {
+      const px = new Uint8Array(gl.drawingBufferWidth * gl.drawingBufferHeight * 4);
+      gl.readPixels(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      res(px);
+    }));
+    fp.set(false);
+    await nextFrames(game, 2);
+    const off = await shot();
+    fp.set(true);
+    await nextFrames(game, 2);
+    const t0 = globalThis.__native.p4RenderStats().trimmed;
+    const on = await shot();
+    const t1 = globalThis.__native.p4RenderStats().trimmed;
+    let diff = 0, lit = 0;
+    for (let i = 0; i < on.length; i += 4) { if (on[i] !== off[i] || on[i + 1] !== off[i + 1] || on[i + 2] !== off[i + 2]) diff++; if (off[i] > 60) lit++; }
+    const box = a.frame._pkrTrim;
+    report("phaser4: trimmed quads draw the same pixels", Array.isArray(box) && t1 - t0 >= 3 && diff === 0 && lit > 1000,
+      JSON.stringify({ box, trimmed: t1 - t0, diff, lit }));
+    cont.destroy(), top.destroy();
+    shown.forEach((o) => o.setVisible(true));
+    void cam;
+  }
+  // Covered objects (js/fastpath4.js 10): an opaque image covering the camera hides the top-level
+  // children before its own: the screen is the same as with them drawn, the interactive ones still
+  // go in the camera's render list in drawing order (the input plugin sorts by it), and nothing is
+  // skipped under a translucent cover.
+  {
+    const cam = scene.cameras.main, gl = game.renderer.gl, sx = cam.scrollX, sy = cam.scrollY;
+    await addBase64(scene, "cover-test", OPAQUE_PNG);
+    cam.setScroll(0, 0); // (only an unscrolled camera is checked)
+    const below = scene.add.container(0, 0), belowImg = scene.make.image({ x: 40, y: 40, key: "atlas", frame: "f0" }, false);
+    below.add(belowImg);
+    belowImg.setInteractive();
+    const mid = scene.add.image(90, 60, "atlas", "f1").setInteractive();
+    const ui = scene.add.container(0, 0);
+    const cover = scene.make.image({ x: 0, y: 0, key: "cover-test" }, false).setOrigin(0).setDisplaySize(cam.worldView.width, cam.worldView.height);
+    const onTop = scene.make.image({ x: 200, y: 150, key: "atlas", frame: "f2" }, false).setScale(3);
+    ui.add([cover, onTop]);
+    const frame = () => new Promise((res) => game.events.once("postrender", () => {
+      const px = new Uint8Array(gl.drawingBufferWidth * gl.drawingBufferHeight * 4);
+      gl.readPixels(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      let h = 0x811c9dc5;
+      for (let i = 0; i < px.length; i++) h = Math.imul(h ^ px[i], 16777619);
+      res((h >>> 0).toString(16));
+    }));
+    fp.set(false);
+    await nextFrames(game, 2);
+    const own = await frame();
+    fp.set(true);
+    const s0 = rt.coverStats ? rt.coverStats().skipped : 0;
+    await nextFrames(game, 35); // (looked for every 30 frames)
+    const s1 = rt.coverStats ? rt.coverStats().skipped : 0;
+    const fast = await frame();
+    const rl = cam.renderList, at = (o) => rl.indexOf(o);
+    const listed = at(belowImg) >= 0 && at(belowImg) < at(mid) && at(mid) < at(cover) && at(cover) < at(onTop);
+    cover.setAlpha(0.99);
+    await nextFrames(game, 3);
+    const s2 = rt.coverStats ? rt.coverStats().skipped : 0;
+    await nextFrames(game, 3);
+    const s3 = rt.coverStats ? rt.coverStats().skipped : 0;
+    const detail = !rt.coverStats ? "not installed" : !groups.includes("covers") ? "group off" : !(s1 > s0) ? "nothing skipped under the cover"
+      : own !== fast ? "screen differs: " + own + " vs " + fast : !listed ? "skipped objects missing from the render list"
+      : s3 !== s2 ? "skipped under a translucent cover" : "";
+    if (detail) {
+      const f = cover.frame, t = f.source && f.source.glTexture, b = cover.getBounds();
+      console.log("[test] cover debug: " + JSON.stringify({ scroll: [cam.scrollX, cam.scrollY], alpha: cam.alpha, rot: cam.rotation, fc: cam.forceComposite,
+        camFilters: cam.filters ? [cam.filters.internal.getActive().length, cam.filters.external.getActive().length] : null,
+        tex: !!(t && t.webGLTexture), box: t && t.webGLTexture ? Array.from(globalThis.__native.alphaBox(t.webGLTexture, f.cutX, f.cutY, f.cutWidth, f.cutHeight) || []) : null,
+        cut: [f.cutX, f.cutY, f.cutWidth, f.cutHeight], kind: cover._pkrCovOk, bounds: [b.x, b.y, b.width, b.height], view: [cam.worldView.x, cam.worldView.y, cam.worldView.width, cam.worldView.height],
+        crn: Object.keys(cover.customRenderNodes || {}), tm: cover.tintMode, blend: cover.blendMode, found: !!rt.coverFind(scene.children.list, cam), n: scene.children.list.length }));
+    }
+    below.destroy(), mid.destroy(), ui.destroy();
+    cam.setScroll(sx, sy);
+    report("phaser4: an opaque screen-covering image hides what is under it", !detail, detail || "skipped " + (s1 - s0) + " in 35 frames, screen " + own);
+  }
+  // js/fastpath4.js 6b: rex's BBCodeText (the game's rich text, phaser4-rex-plugins), built the way
+  // PokeRogue builds its option lists (constructor, setShadow, setLineSpacing, two setTexts, then its
+  // width), gives the same sizes, lines and canvas pixels as rex's own code, with one draw per text;
+  // destroyed ones' textures serve the same texts again.
+  {
+    const sc = game.scene.getScene("test");
+    let detail = "";
+    try {
+      // (a UMD script: evaluated as a classic script it sets globalThis.rexbbcodetextplugin)
+      (0, eval)(await (await fetch("./rexbbcodetextplugin4.js")).text());
+      game.plugins.install("rexBBCodeTextPlugin", globalThis.rexbbcodetextplugin, true);
+    } catch (e) { detail = "plugin: " + e + " " + String(e.stack).slice(0, 300); }
+    if (!detail && !rt.rexTextPatched) detail = "not patched";
+    if (!detail) {
+      const words = ["Leftovers", "All (12)", "[color=#e05040]Big Root[/color]", "↑", "Choice Specs", "Lum Berry"];
+      const build = (i) => {
+        const s = words[i];
+        const t = sc.add.rexBBCodeText(20, 20 + i * 30, s, { fontFamily: "sans-serif", fontSize: "48px", color: "#f8f8f8", padding: { bottom: 6 }, maxLines: 1 });
+        t.setScale(1 / 3).setShadow(4, 5, "#606060");
+        t.setLineSpacing(20);
+        if (i % 2) t.setText(s + " [color=#f89890](" + i + ")[/color]");
+        t.setText("[shadow]" + t.text + "[/shadow]");
+        return t;
+      };
+      // half of them in a container (src/fastpath4.c draws its children)
+      const box = sc.add.container(0, 0);
+      const state = (t) => [t.width, t.height, t.displayWidth, t.displayOriginX, t.getWrappedText().join("|")].join(",");
+      const pixels = (t) => Array.from(t.context.getImageData(0, 0, t.canvas.width, t.canvas.height).data).join();
+      const round = async (lazy) => {
+        fp.set(lazy);
+        const s0 = rt.rexTextStats();
+        const ts = words.map((_, i) => build(i));
+        ts.forEach((t, i) => i % 2 && box.add(t));
+        const st = ts.map(state);
+        await nextFrames(game, 3);
+        const s1 = rt.rexTextStats();
+        return { ts, st, px: ts.map(pixels), draws: s1.draws - s0.draws, updates: s1.updates - s0.updates, reused: s1.reused - s0.reused };
+      };
+      const ref = await round(false);
+      ref.ts.forEach((t) => t.destroy());
+      const a = await round(true);
+      const texs = a.ts.map((t) => t.frame.source.glTexture);
+      a.ts.forEach((t) => t.destroy());
+      const b = await round(true);
+      const reusedTex = b.ts.filter((t, i) => t.frame.source.glTexture === texs[i]).length;
+      const st2 = b.ts.map(state);
+      b.ts.forEach((t) => t.destroy());
+      box.destroy();
+      const bad = a.st.findIndex((s, i) => s !== ref.st[i]), badPx = a.px.findIndex((p, i) => p !== ref.px[i]);
+      detail = ref.updates ? "rex's own code was patched while off (" + ref.updates + ")"
+        : bad >= 0 ? "size or lines of \"" + words[bad] + "\": " + a.st[bad] + " vs " + ref.st[bad]
+        : badPx >= 0 ? "pixels of \"" + words[badPx] + "\" differ"
+        : a.draws !== words.length ? a.draws + " draws for " + words.length + " texts (" + a.updates + " changes)"
+        : a.updates < 3 * words.length ? "only " + a.updates + " changes went through the patch"
+        : b.reused !== words.length || reusedTex !== words.length ? "textures reused: " + b.reused + " (" + reusedTex + " the same)"
+        : st2.some((s, i) => s !== ref.st[i]) ? "sizes after reuse differ" : "";
+    }
+    fp.set(true);
+    report("phaser4: rex BBCodeText drawn once, when rendered, the same as rex's own drawing", !detail, detail);
+  }
+  // js/fastpath4.js 8d: a canvas texture reads its canvas back only when its pixel copy is used. Its
+  // pixel methods give what Phaser's own code gives on this runtime, for a canvas blank when the
+  // texture is made and for one with a drawing, before and after drawing more and update().
+  {
+    const sc = game.scene.getScene("test");
+    let detail = rt.canvasCopySwap ? "" : "not installed";
+    if (!detail) {
+      const CP = Phaser.Display.Canvas.CanvasPool, px = (p) => (p ? [p.r, p.g, p.b, p.a].join(",") : "none");
+      const run = (lazy, drawnFirst) => {
+        rt.lazyCanvasCopy = lazy;
+        const c = CP.create2D(sc, 64, 48), cx = c.getContext("2d"), key = "copy-test-" + lazy + drawnFirst;
+        const draw = () => { cx.fillStyle = "#ff8000", cx.fillRect(0, 0, 64, 48), cx.fillStyle = "#0040ff", cx.fillRect(10, 5, 4, 4); };
+        if (drawnFirst) draw();
+        const s0 = rt.fp4SetupStats();
+        const tex = sc.textures.addCanvas(key, c);
+        const s1 = rt.fp4SetupStats();
+        const out = [px(tex.getPixel(11, 6)), px(tex.getPixel(40, 40))];
+        if (!drawnFirst) draw();
+        cx.fillStyle = "#00ff00", cx.fillRect(40, 40, 2, 2);
+        tex.update();
+        out.push(px(tex.getPixel(11, 6)), px(tex.getPixel(40, 40)));
+        sc.textures.remove(key);
+        rt.lazyCanvasCopy = true;
+        return { out: out.join(" "), copiesWhenMade: s1.lazyCopies - s0.lazyCopies, lazy: s1.lazyTextures - s0.lazyTextures };
+      };
+      for (const drawnFirst of [false, true]) {
+        const ref = run(false, drawnFirst), got = run(true, drawnFirst);
+        if (!detail && got.out !== ref.out) detail = (drawnFirst ? "drawn" : "blank") + " canvas: " + got.out + " vs Phaser's " + ref.out;
+        if (!detail && (got.copiesWhenMade || got.lazy !== 1)) detail = "read back when made (" + JSON.stringify(got) + ")";
+        if (!detail && !/0,255,0,255$/.test(got.out)) detail = "update() didn't read the canvas: " + got.out;
+      }
+    }
+    report("phaser4: a canvas texture copies its pixels only when they are used", !detail, detail);
+  }
+  // js/fastpath4.js 12: the C emit calls what eventemitter3's calls, in the same order.
+  {
+    let detail = groups.includes("emit") ? "" : "not installed";
+    if (!detail) {
+      const out = (0, eval)(await (await fetch("probe_verify_emit.js")).text());
+      if (!/^identical: /.test(out)) detail = out.slice(0, 300);
+    }
+    report("phaser4: native emit calls what eventemitter3 calls", !detail, detail);
+  }
+  // js/fastpath4.js 13: the input plugin's object list kept with sets gives Phaser's list, order and
+  // input states through objects made interactive, destroyed, disabled and enabled again, and new ones.
+  {
+    const sc = game.scene.getScene("test");
+    let detail = groups.includes("inputList") ? "" : "not installed";
+    if (!detail) {
+      const run = async (on) => {
+        fp.set(on);
+        const mk = (n) => sc.add.image(10 + n, 10, "atlas", "f0").setName("i" + n).setInteractive();
+        const objs = Array.from({ length: 30 }, (_, i) => mk(i));
+        await nextFrames(game, 2);
+        for (const i of [3, 7, 8, 20]) objs[i].destroy();
+        objs[11].disableInteractive(), objs[12].removeInteractive();
+        objs[12].setInteractive(); // removed, then made interactive again before the update
+        const more = Array.from({ length: 5 }, (_, i) => mk(100 + i));
+        more[2].destroy(); // queued and destroyed in the same frame
+        await nextFrames(game, 2);
+        objs[5].removeInteractive(), objs[5].setInteractive();
+        await nextFrames(game, 2);
+        const all = objs.concat(more);
+        const out = sc.input._list.filter((o) => all.includes(o)).map((o) => o.name).join(",") + " | " +
+          all.map((o) => (o.input ? (o.input.enabled ? "e" : "d") : "-")).join("");
+        all.forEach((o) => o.scene && o.destroy());
+        await nextFrames(game, 2);
+        return out + " | left " + sc.input._list.filter((o) => all.includes(o)).length;
+      };
+      const ref = await run(false), got = await run(true), again = await run(false), got2 = await run(true);
+      fp.set(true);
+      detail = got !== ref ? got + " vs Phaser's " + ref : again !== ref || got2 !== ref ? "after switching: " + again + " / " + got2 : "";
+    }
+    report("phaser4: the input plugin's object list kept with sets is Phaser's", !detail, detail);
   }
   await nextFrames(game, 3); // a still screen again for the probe
   await probe(game, "probe_verify_gl4.js", "__vf4", 8);
