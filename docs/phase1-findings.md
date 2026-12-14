@@ -2410,3 +2410,15 @@ first creation of programs (Phaser's DeepCopy and createVAO on a getCurrentProgr
   message with a prompt still typing was replaced by "Choose a Pokémon." shown without typing, a
   path of the game's showText that doesn't clear the flag (the cut timer's fields show it was
   removed by showText). It happened on 1.1.22 too; the bot presses every 100 ms at speed 5.
+
+### Party screen after the object setup port (log316, runtime 1.1.23, 2026-12-14)
+- log316 (1.1.23, console, waves 68-71, 6 min, ended at the title screen): no errors; one start-up
+  watchdog (translations, as before); 3 collections, longest 1.4 s; JS 22 -> 43 -> 58 MB, as in log312.
+- Battle JS p50 median 33.3 ms (log312: 34.3); no 10 s window at p50 >= 45 ms (log312: 5).
+- Party screen opening: frames of 268-401 ms with ~200 ms in the screen's opening handler
+  (log312: 429-606 ms, ~360 ms). Making its texts is now 23-40 ms of a frame.
+- Longest frames left in play, all game code: the enemy's move choice (0.54-0.66 s frames,
+  `getNextMove` 0.3-0.47 s), saving (`JSON.stringify`, 0.39-0.66 s), the shop's item pool
+  (`regenerateModifierPoolThresholds`, 0.53-0.92 s frames), the item bar (0.38 s), the enemy added
+  at a wave's start (0.33 s). After resuming, the first wave loads move animations (`populateMoveAnim`,
+  up to 0.8 s) and sprite sheets (`addSpriteSheet` frames, ~0.3 s).
