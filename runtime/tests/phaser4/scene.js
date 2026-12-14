@@ -430,6 +430,57 @@ async function run() {
     const ss2 = rt.fp4SetupStats();
     report("phaser4: text styles set as Phaser's setStyle sets them", bad.length === 0 && ss2.metricsHits > ss1.metricsHits, bad.join(" | ") || "hits " + (ss2.metricsHits - ss1.metricsHits));
   }
+  // Tweens (js/fastpath4.js 9, src/fastpath.c "tweens"): the same tweens stepped with the fast paths
+  // off and on give the same values, states and callbacks at every step. Eases computed in C and
+  // called, yoyo, repeat, hold, delays, a time scale, a counter, an interpolation, a chain, a seek,
+  // a target destroyed midway, and onUpdate as a callback and as a listener. The manager is paused:
+  // the test steps each tween itself.
+  {
+    const TM = scene.tweens;
+    const run = () => {
+      const log = [], objs = [];
+      const obj = (v) => { const o = { x: v, y: -v, alpha: 1, scale: 0.5 }; objs.push(o); return o; };
+      const img = scene.add.image(-100, -100, "atlas", "f0");
+      const cb = (name) => (tw, target, key, value) => log.push(name + " " + key + " " + value);
+      TM.pauseAll();
+      const tws = [
+        TM.add({ targets: obj(0), x: 100, y: 40, duration: 300, ease: "Linear" }),
+        TM.add({ targets: obj(1), x: 50, duration: 250, ease: "Sine.easeInOut", yoyo: true, repeat: 1, hold: 40, onUpdate: cb("u") }),
+        TM.add({ targets: [obj(2), obj(3)], alpha: 0, duration: 200, ease: "Cubic.easeOut", delay: 30, repeatDelay: 20, repeat: 2 }),
+        TM.add({ targets: obj(4), scale: 2, duration: 400, ease: "Quad.easeOut", timeScale: 1.5 }),
+        TM.add({ targets: obj(5), x: 10, duration: 333, ease: "Back.easeInOut", yoyo: true }),
+        TM.add({ targets: obj(6), x: 77, duration: 280, ease: "Power2" }),
+        TM.add({ targets: obj(7), x: 30, duration: 210, ease: (v) => v * v }),
+        TM.add({ targets: obj(8), x: [0, 100, 40], duration: 260, interpolation: "linear" }),
+        TM.add({ targets: img, x: 50, y: 60, duration: 300, ease: "Sine.easeOut" }),
+        TM.addCounter({ from: 0, to: 10, duration: 230, ease: "Cubic.easeIn", onUpdate: (tw) => log.push("n " + tw.getValue()) }),
+        TM.add({ targets: obj(9), y: 5, duration: 500, ease: "Sine.easeIn", persist: true }),
+      ];
+      tws[5].on(Phaser.Tweens.Events.TWEEN_UPDATE, cb("l"));
+      const chain = TM.chain({ targets: obj(10), tweens: [{ x: 20, duration: 120 }, { y: 30, duration: 150, ease: "Cubic.easeInOut" }] });
+      const all = tws.concat([chain]);
+      const snap = (i) => log.push(i + " " + JSON.stringify(objs) + " " + JSON.stringify([img.x, img.y]) + " " +
+        JSON.stringify(all.map((t) => [t.state, t.elapsed, t.progress, t.totalProgress, t.data && t.data.map((d) => [d.state, d.elapsed, d.progress, d.current])])));
+      for (let i = 0; i < 70; i++) {
+        const dt = i === 20 ? 90 : i === 40 ? 0 : 16.6;
+        for (const t of all) if (!t.isDestroyed()) t.update(dt);
+        if (i === 10) img.destroy();
+        if (i === 30) tws[4].seek(200);
+        snap(i);
+      }
+      for (const t of all) t.destroy();
+      TM.resumeAll();
+      return log;
+    };
+    const nat = Phaser.Tweens.Tween.prototype.update;
+    fp.set(false);
+    const own = run(), plain = Phaser.Tweens.Tween.prototype.update;
+    fp.set(true);
+    const n0 = globalThis.__native.tweenStats(), fast = run(), inC = globalThis.__native.tweenStats() - n0;
+    const diff = own.findIndex((l, i) => l !== fast[i]);
+    report("phaser4: tweens step as Phaser steps them", groups.includes("tweens") && nat !== plain && own.length > 100 && own.length === fast.length && diff < 0 && inC >= 200,
+      diff < 0 ? own.length + " lines, " + inC + " steps in C" : "line " + diff + ": " + own[diff] + " vs " + fast[diff]);
+  }
   await nextFrames(game, 3); // a still screen again for the probe
   await probe(game, "probe_verify_gl4.js", "__vf4", 8);
   done();

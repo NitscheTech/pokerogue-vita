@@ -149,6 +149,15 @@
 // was destroyed (no scene) and leaves one that isn't drawn (hidden) until it is shown again (0.94:
 // the starter select screen's ~90 icons were moved all run long behind the battle).
 //
+// arena tints per frame (Phaser 4): the same work in the game's Phaser 4 code (src/render-nodes,
+// 2026-12): FieldSpriteBatchHandler.setupUniforms runs for every field sprite (one per batch) and,
+// through super, every Pokémon sprite, and works out the arena's override, day, dusk, night and
+// terrain colours (five new arrays, isOutside three times) each time. They are kept on the handler for
+// the frame (game.loop.frame) and the arena, computed in the same order; the same arrays passed again
+// let Phaser's uniform setter skip the writes. (The kept values go in the method's parameter, which
+// its own code doesn't read after super.) 1.1.23's battle frames on the
+// console (log316): ~10% of the JS in that method, isOutside, map and setUniform.
+//
 // arena tints per frame: FieldSpritePipeline.onBind (every field and Pokémon sprite) works out the
 // arena's day, dusk, night, override and terrain colours (five new arrays, `isOutside` three times)
 // for each sprite, though they only change between frames (game logic runs in Phaser's update, the
@@ -220,6 +229,22 @@ static const fix FIXES[] = {
      ".set3fv(`dayTint`,this.__pkrT.d).set3fv(`duskTint`,this.__pkrT.du).set3fv(`nightTint`,this.__pkrT.n)"
      ".set3fv(`terrainColor`,this.__pkrT.tc)",
      NULL, "terrainColorRatio", 0, "battle-scene"},
+    {"arena tints per frame (Phaser 4)",
+     "setupUniforms(@1){super.setupUniforms(@1);let @2=this.programManager,@3=@4.arena;"
+     "@2.setUniform(`ignoreTimeTint`,this.current.ignoreTimeTint),@2.setUniform(`terrainColorRatio`,this.current.terrainColorRatio);"
+     "let @5=@4.currentBattle?.waveIndex?(@4.currentBattle.waveIndex+@4.waveCycleOffset)%40/40:@6();@2.setUniform(`time`,@5),"
+     "@2.setUniform(`isOutside`,@3?.isOutside()??!1),@2.setUniform(`overrideTint`,@7(@8())),"
+     "@2.setUniform(`dayTint`,@7(@3.getDayTint())),@2.setUniform(`duskTint`,@7(@3.getDuskTint())),"
+     "@2.setUniform(`nightTint`,@7(@3.getNightTint())),@2.setUniform(`terrainColor`,@7(@9(@3.terrainType)))}",
+     "setupUniforms(@1){super.setupUniforms(@1);let @2=this.programManager,@3=@4.arena;"
+     "@2.setUniform(`ignoreTimeTint`,this.current.ignoreTimeTint),@2.setUniform(`terrainColorRatio`,this.current.terrainColorRatio);"
+     "let @5=@4.currentBattle?.waveIndex?(@4.currentBattle.waveIndex+@4.waveCycleOffset)%40/40:@6();@2.setUniform(`time`,@5);"
+     "@1=this.__pkrT;(!@1||@1.f!==@4.game.loop.frame||@1.a!==@3)&&(@1=this.__pkrT={f:@4.game.loop.frame,a:@3,"
+     "o:@3?.isOutside()??!1,ot:@7(@8()),d:@7(@3.getDayTint()),du:@7(@3.getDuskTint()),n:@7(@3.getNightTint()),"
+     "tc:@7(@9(@3.terrainType))}),@2.setUniform(`isOutside`,@1.o),@2.setUniform(`overrideTint`,@1.ot),"
+     "@2.setUniform(`dayTint`,@1.d),@2.setUniform(`duskTint`,@1.du),"
+     "@2.setUniform(`nightTint`,@1.n),@2.setUniform(`terrainColor`,@1.tc)}",
+     NULL, "FieldSpriteBatchHandler", 0, "battle-scene"},
     {"arena uniforms once per frame",
      "let @1=@2.pipelineData,@3=!!@1.ignoreTimeTint,@4=@1.terrainColorRatio??0,"
      "@5=@6.currentBattle?.waveIndex?(@6.currentBattle.waveIndex+@6.waveCycleOffset)%40/40:@7();this.set1f(`time`,@5)",
@@ -267,8 +292,8 @@ static const fix FIXES[] = {
      "updateModifiers(@1,@2=!1){this.removeAll(!0);let @3=@1.filter(@1=>@1.isIconVisible()),@4=@3.filt"
      "er(@1=>!@1.pokemonId).sort(modifierSortFunc),@5=@3.filter(@1=>@1.pokemonId).sort(modifierSortFun"
      "c),@6=@2?@4:@4.concat(@5);@6.forEach((@1,@2)=>{let @3=@1.getIcon();@2>=@7&&@3.setVisible(!1),thi"
-     "s.add(@3),this.setModifierIconPosition(@3,@6.length),@3.setInteractive(new Phaser.Geom.Rectangle"
-     "(0,0,32,24),Phaser.Geom.Rectangle.Contains),@3.on(`pointerover`,()=>{@8.ui.showTooltip(@1.type.n"
+     "s.add(@3),this.setModifierIconPosition(@3,@6.length),@3.setInteractive(new @9.Geom.Rectangle"
+     "(0,0,32,24),@9.Geom.Rectangle.Contains),@3.on(`pointerover`,()=>{@8.ui.showTooltip(@1.type.n"
      "ame,@1.type.getDescription()),this.modifierCache&&this.modifierCache.length>@7&&this.updateModif"
      "ierOverflowVisibility(!0)}),@3.on(`pointerout`,()=>{@8.ui.hideTooltip(),this.modifierCache&&this"
      ".modifierCache.length>@7&&this.updateModifierOverflowVisibility(!1)})});for(let @1 of this.getAl"
@@ -277,7 +302,7 @@ static const fix FIXES[] = {
      "e()),@4=@3.filter(@1=>!@1.pokemonId).sort(modifierSortFunc),@5=@3.filter(@1=>@1.pokemonId).sort("
      "modifierSortFunc),@6=@2?@4:@4.concat(@5);@6.forEach((@1,@2)=>{let @3=globalThis.__pkrModBarIcon("
      "this,@1);@2>=@7&&@3.setVisible(!1),this.add(@3),this.setModifierIconPosition(@3,@6.length),@3.se"
-     "tInteractive(new Phaser.Geom.Rectangle(0,0,32,24),Phaser.Geom.Rectangle.Contains),@3.on(`pointer"
+     "tInteractive(new @9.Geom.Rectangle(0,0,32,24),@9.Geom.Rectangle.Contains),@3.on(`pointer"
      "over`,()=>{@8.ui.showTooltip(@1.type.name,@1.type.getDescription()),this.modifierCache&&this.mod"
      "ifierCache.length>@7&&this.updateModifierOverflowVisibility(!0)}),@3.on(`pointerout`,()=>{@8.ui."
      "hideTooltip(),this.modifierCache&&this.modifierCache.length>@7&&this.updateModifierOverflowVisib"

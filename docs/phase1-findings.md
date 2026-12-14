@@ -2422,3 +2422,28 @@ first creation of programs (Phaser's DeepCopy and createVAO on a getCurrentProgr
   (`regenerateModifierPoolThresholds`, 0.53-0.92 s frames), the item bar (0.38 s), the enemy added
   at a wave's start (0.33 s). After resuming, the first wave loads move animations (`populateMoveAnim`,
   up to 0.8 s) and sprite sheets (`addSpriteSheet` frames, ~0.3 s).
+
+### Item bar, arena tints, icons and tweens on Phaser 4 (runtime 1.2.1, 2026-12-14)
+- The game's item bar rule (`src/gamefix.c` "item bar icons kept") stopped applying with Phaser 4:
+  the game's bundle calls Phaser `M` there, not `Phaser`. The rule now takes any name for it
+  (`@9.Geom.Rectangle`). Desktop, 24 items with 14 icons shown: 5.34 ms per rebuild as published,
+  0.69 ms with icons kept. tests/smoke's item bar fixture is the Phaser 4 form.
+- New rule "arena tints per frame (Phaser 4)": FieldSpriteBatchHandler.setupUniforms (each field
+  and Pokémon sprite's flush) works out the arena's day, dusk, night and terrain tints and whether
+  it's outside at every call; they now come from a cache kept per frame and arena. tests/smoke runs
+  the game's exact class both ways: the uniforms set are the same. Desktop, early waves:
+  0.093 -> 0.071 ms/frame (4-5 calls a frame; more Pokémon, more calls). GAMEFIX_SALT gamefix-25.
+- Party and starter icons (js/core.js): each icon remembers the hidden container it waits under;
+  a sync of the starter screen's 87 icons 0.056 -> 0.042 ms.
+- Tweens: Phaser 3.90's fast path 19 (src/fastpath.c "tweens") is now js/fastpath4.js 9. Phaser
+  4.2.1's Tween.update and TweenData.update are 3.90's except the start countdown (left to Phaser's
+  code, as before) and a destroyed target, which completes the datum (the C code now leaves that to
+  Phaser's code too). The tween states are the same numbers, and the Linear, Sine and Cubic eases
+  are compared by value at start (their code is too short for a shape check). The game's bundle
+  folds TweenData.update's `this.current=` out of a conditional: both shapes are accepted.
+  tests/phaser4 steps 12 tweens (eases in C and called, yoyo, repeat, hold, delays, time scale,
+  counter, interpolation, chain, seek, a target destroyed midway, onUpdate as callback and listener)
+  with the fast paths off and on: 162 identical lines, 344 data steps in C; an ease off by 1e-12
+  fails it.
+- Desktop, idle double battle at wave 2 (live game, Phaser 4.2.1): ~8 tween updates a frame, ~9 data
+  steps in C; Tween.update 0.118 ms/frame in Phaser's code, 0.097 in C. Move animations run more.

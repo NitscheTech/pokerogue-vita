@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// FieldSpriteBatchHandler.setupUniforms (src/render-nodes, Pagefault Games) as the game's Phaser 4
+// bundle of 2026-12-12 emits it, for the smoke test of src/gamefix.c. The batch handler base, the
+// battle scene (O), the time-of-day fallback (nt) and the colour helpers are parameters.
+export function makeField(Base,O,nt,toUnit,overrideTint,$r){return class FieldSpriteBatchHandler extends Base{current={ignoreTimeTint:!1,terrainColorRatio:0};setupUniforms(e){super.setupUniforms(e);let t=this.programManager,m=O.arena;t.setUniform(`ignoreTimeTint`,this.current.ignoreTimeTint),t.setUniform(`terrainColorRatio`,this.current.terrainColorRatio);let v=O.currentBattle?.waveIndex?(O.currentBattle.waveIndex+O.waveCycleOffset)%40/40:nt();t.setUniform(`time`,v),t.setUniform(`isOutside`,m?.isOutside()??!1),t.setUniform(`overrideTint`,toUnit(overrideTint())),t.setUniform(`dayTint`,toUnit(m.getDayTint())),t.setUniform(`duskTint`,toUnit(m.getDuskTint())),t.setUniform(`nightTint`,toUnit(m.getNightTint())),t.setUniform(`terrainColor`,toUnit($r(m.terrainType)))}}}

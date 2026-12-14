@@ -2714,11 +2714,13 @@ static JSValue js_replace_wrap(JSContext *ctx, JSValueConst this_val, int argc, 
 // ---------------------------------------------------------------- tweens
 // Phaser 3.90's Tween.update and TweenData.update in C for the common case, with Phaser's own code
 // for everything else (js/fastpath.js part 19 installs __native.tweenUpdate as Tween.prototype.update
-// and passes the originals). A tween that is active, not paused and started steps its data here; a
-// datum playing forward or backward that doesn't finish in this step is advanced here (the ease, the
-// value, the target's property, the onUpdate dispatch when anyone listens), every other datum by its
-// own update(). Linear, Sine and Cubic eases are computed here exactly as Phaser's JS does (same
-// operations in the same order, the same libm); other eases are called as JS functions.
+// and passes the originals; js/fastpath4.js group 9 on Phaser 4.2, whose code for these cases is the
+// same but for a destroyed target, left to Phaser's code). A tween that is active, not paused and
+// started steps its data here; a datum playing forward or backward that doesn't finish in this step
+// is advanced here (the ease, the value, the target's property, the onUpdate dispatch when anyone
+// listens), every other datum by its own update(). Linear, Sine and Cubic eases are computed here
+// exactly as Phaser's JS does (same operations in the same order, the same libm); other eases are
+// called as JS functions.
 enum { TA_state, TA_paused, TA_hasStarted, TA_timeScale, TA_parent, TA_data, TA_totalData, TA_elapsed, TA_duration,
        TA_progress, TA_totalElapsed, TA_totalDuration, TA_totalProgress, TA_nextState, TA_persist, TA_setFinishedState,
        TA_isCountdown, TA_interpolation, TA_tween, TA_targets, TA_targetIndex, TA_key, TA_previous, TA_current, TA_ease,
@@ -2734,6 +2736,7 @@ static struct {
     bool ready;
     JSValue orig_update, td_update, eases[EASE_COUNT]; // Tween's and TweenData's update
     JSAtom ev_update; // Events.TWEEN_UPDATE
+    double fast_steps; // data stepped here (tests)
 } TW;
 
 #define TG(o, a) JS_GetProperty(ctx, (o), TA[a])
@@ -2788,6 +2791,10 @@ static int tween_data_fast(JSContext *ctx, JSValueConst d, JSValueConst tween, J
     if (!(elapsed < duration) || elapsed < 0) goto out; // finishing (or rewinding past 0): Phaser's code
     target = JS_GetPropertyInt64(ctx, targets, (int64_t)tnum(ctx, d, TA_targetIndex));
     if (JS_ToBool(ctx, target) <= 0) goto out;
+    JSValue dead = JS_GetPropertyStr(ctx, target, "isDestroyed"); // Phaser 4 completes the datum
+    bool gone = JS_ToBool(ctx, dead) > 0;
+    JS_FreeValue(ctx, dead);
+    if (gone) goto out;
     key = TG(d, TA_key);
     if (!JS_IsString(key)) goto out;
     double progress = clamp01(elapsed / duration);
@@ -2829,6 +2836,7 @@ static int tween_data_fast(JSContext *ctx, JSValueConst d, JSValueConst tween, J
         }
     }
     rc = tnum(ctx, d, TA_state) != 9; // !isComplete()
+    TW.fast_steps++;
 out:
     JS_FreeValue(ctx, interp), JS_FreeValue(ctx, ease), JS_FreeValue(ctx, start), JS_FreeValue(ctx, end);
     JS_FreeValue(ctx, target), JS_FreeValue(ctx, key);
@@ -2904,6 +2912,10 @@ static JSValue js_tween_setup(JSContext *ctx, JSValueConst this_val, int argc, J
     return JS_NewCFunction(ctx, js_tween_update, "update", 1);
 }
 
+static JSValue js_tween_stats(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    return JS_NewFloat64(ctx, TW.fast_steps);
+}
+
 void fastpath_register(JSContext *ctx, JSValue native) {
     JS_SetPropertyStr(ctx, native, "pipelinePushBatch", JS_NewCFunction(ctx, js_push_batch, "pushBatch", 1));
     JS_SetPropertyStr(ctx, native, "pipelineFlush", JS_NewCFunction(ctx, js_flush, "flush", 1));
@@ -2924,6 +2936,7 @@ void fastpath_register(JSContext *ctx, JSValue native) {
     JS_SetPropertyStr(ctx, native, "batchChars", JS_NewCFunction(ctx, js_batch_chars, "batchChars", 17));
     JS_SetPropertyStr(ctx, native, "bitmapTextSetup", JS_NewCFunction(ctx, js_bitmap_text_setup, "bitmapTextSetup", 3));
     JS_SetPropertyStr(ctx, native, "tweenSetup", JS_NewCFunction(ctx, js_tween_setup, "tweenSetup", 4));
+    JS_SetPropertyStr(ctx, native, "tweenStats", JS_NewCFunction(ctx, js_tween_stats, "tweenStats", 0));
     JS_SetPropertyStr(ctx, native, "renderContainer", JS_NewCFunction(ctx, js_render_container, "renderContainer", 4));
     JS_SetPropertyStr(ctx, native, "renderSetup", JS_NewCFunction(ctx, js_render_setup, "renderSetup", 1));
     JS_SetPropertyStr(ctx, native, "replaceWrap", JS_NewCFunction(ctx, js_replace_wrap, "replaceWrap", 1));

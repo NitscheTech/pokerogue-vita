@@ -17,6 +17,7 @@
 // 6. Texts: drawn and uploaded when rendered, not at each change (Phaser 3.90's fast path 4, 1.1.22).
 // 7. Animation removal listeners: a sprite's AnimationState in a set, not the manager's list (1.1.22).
 // 8. Object setup: canvas pool, display list and container membership, array removal, text styles (1.1.23).
+// 9. Tweens: the common case of Tween.update and TweenData.update in C (Phaser 3.90's fast path 19, 1.2.1).
 //
 // localStorage PKR_FASTPATH=0 turns all of them off (as for Phaser 3), PKR_FP4_<name>=0 one of them.
 (function (g) {
@@ -1056,6 +1057,33 @@
         tuBind: TUP.bind, vaoBind: VAOP.bind, programBind: fastBind, processRequest: WPW._processUniformRequest, mapEach: MapP.each,
       });
     }
+  }
+
+  // 9. Tweens (Phaser 3.90's fast path 19, js/fastpath.js; src/fastpath.c "tweens"): Tween.update
+  //    and a running tween's data playing forward or backward stepped in C (the ease for Linear,
+  //    Sine and Cubic computed there, others called; onUpdate only when someone listens). Starting,
+  //    finishing, repeats, yoyos, holds, delays and destroyed targets stay in Phaser's code, whose
+  //    code for the rest is 3.90's. The tween manager was 76% of a battle frame's update on the
+  //    Vita (log316, 1.1.23).
+  const TWS = P.Tweens, E = P.Math && P.Math.Easing;
+  if (N.tweenSetup && TWS && TWS.Tween && TWS.TweenData && TWS.Events && TWS.States && E && E.Sine && E.Cubic) {
+    const S = TWS.States, TWP = TWS.Tween.prototype, TDP = TWS.TweenData.prototype;
+    const eases = [E.Linear, E.Sine.In, E.Sine.Out, E.Sine.InOut, E.Cubic.In, E.Cubic.Out, E.Cubic.InOut];
+    // The formulas src/fastpath.c computes for these, compared by value (their code is too short
+    // for a shape to tell them apart).
+    const want = [(v) => v, (v) => v === 0 ? 0 : v === 1 ? 1 : 1 - Math.cos(v * Math.PI / 2),
+      (v) => v === 0 ? 0 : v === 1 ? 1 : Math.sin(v * Math.PI / 2), (v) => v === 0 ? 0 : v === 1 ? 1 : 0.5 * (1 - Math.cos(Math.PI * v)),
+      (v) => v * v * v, (v) => --v * v * v + 1, (v) => (v *= 2) < 1 ? 0.5 * v * v * v : 0.5 * ((v -= 2) * v * v + 2)];
+    const at = [0, 0.1, 0.25, 1 / 3, 0.5, 0.7, 0.99, 1];
+    const easesSame = eases.every((f, i) => typeof f === "function" && at.every((v) => Object.is(f(v), want[i](v))));
+    if (!easesSame) N.log("[fastpath4] tweens: Phaser's eases changed; its own code runs");
+    // (the C code reads the states as these numbers)
+    else if (S.PLAYING_FORWARD === 5 && S.PLAYING_BACKWARD === 6 && S.COMPLETE === 9 && S.ACTIVE === 21 && S.PENDING_REMOVE === 25) {
+      offer("tweens", [
+        [TWP.update, "841f6640", "Tween.update"], [TDP.update, "c095ed7e|e1996af7", "TweenData.update"],
+        [TDP.dispatchEvent, "f279074c", "TweenData.dispatchEvent"],
+      ], [[TWP, "update", N.tweenSetup(TWP.update, eases, TWS.Events.TWEEN_UPDATE, TDP.update)]]);
+    } else N.log("[fastpath4] tweens: Phaser's tween states changed; its own code runs");
   }
 
   let on = false;

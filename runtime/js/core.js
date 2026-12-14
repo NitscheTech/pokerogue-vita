@@ -410,15 +410,27 @@
       memo.set(c, r);
       return r;
     };
+    // An icon remembers the hidden object it waited on (_pkrRoot): while that one is still hidden
+    // and still the icon or above it, the icon is still not drawn, and the walk up to it (2-3
+    // parents) replaces the search through a new memo (1.2: the starter screen's 87 icons kept
+    // after a run starts, 0.06 ms a sync on the desktop each frame of a jump).
+    const under = (icon, r) => {
+      for (let c = icon; c; c = c.parentContainer) if (c === r) return true;
+      return false;
+    };
     const sync = (h, defer) => {
-      let roots = null;
-      const memo = defer ? new Map() : null;
-      for (const [icon, d] of h.icons) {
-        if (!icon.scene) { h.icons.delete(icon); continue; }
-        const r = defer && (rootOf(icon.parentContainer, memo) || (icon.visible === false ? icon : null));
-        if (r) { (roots || (roots = new Set())).add(r); continue; }
+      let roots = null, memo = null, last = null;
+      h.icons.forEach((d, icon) => {
+        if (!icon.scene) { h.icons.delete(icon); return; }
+        let r = null;
+        if (defer) {
+          const k = icon._pkrRoot;
+          if (k && k.visible === false && k.scene && under(icon, k)) r = k;
+          else r = icon._pkrRoot = rootOf(icon.parentContainer, memo || (memo = new Map())) || (icon.visible === false ? icon : null);
+        }
+        if (r) { if (r !== last) (roots || (roots = new Set())).add(r), (last = r); return; }
         icon.y = d.restY + h.getCurrentOffset(d.mode);
-      }
+      });
       h._pkrRoots = roots;
       if (roots) pending.add(h); else pending.delete(h);
     };

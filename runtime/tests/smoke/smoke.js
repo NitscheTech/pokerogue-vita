@@ -291,6 +291,22 @@ async function run() {
       screen.visible = true;
       P.flush();
       if (inSlot.y !== 38) return "icon not set when its slot and screen were shown: " + inSlot.y;
+      // The hidden object an icon waited on is remembered: still hidden and still above it, the icon
+      // waits; taken out into a shown container, or that object shown or destroyed, it is set.
+      const scr = { visible: false, scene: {} }, box2 = { visible: true, scene: {} }, slot2 = { visible: true, scene: {}, parentContainer: scr };
+      const ic = { scene: {}, y: 0, parentContainer: slot2 }, ic2 = { scene: {}, y: 0, parentContainer: slot2 };
+      const h2 = { icons: new Map([[ic, { restY: 5, mode: 1 }], [ic2, { restY: 7, mode: 1 }]]), getCurrentOffset: () => -1 };
+      P.sync(h2, true); P.sync(h2, true);
+      if (ic.y !== 0 || ic2.y !== 0 || ic._pkrRoot !== scr) return "icons in a hidden screen moved: " + ic.y + "," + ic2.y;
+      ic.parentContainer = box2;
+      P.sync(h2, true);
+      if (ic.y !== 4 || ic2.y !== 0) return "icon taken out of a hidden screen not set: " + ic.y + "," + ic2.y;
+      scr.scene = undefined;
+      P.sync(h2, true);
+      if (ic2.y !== 0) return "icon set while its screen is hidden: " + ic2.y;
+      scr.visible = true;
+      P.flush();
+      if (ic2.y !== 6) return "icon not set when its screen was shown: " + ic2.y;
     }
   });
   await check("gamefix: the starter select screen's slots and filters come out the same rewritten", async () => {
@@ -404,6 +420,32 @@ async function run() {
     const f = run(fixed), p = run(plain);
     eq(f.out, p.out, "icons");
     if (f.made !== 14 + 1 || f.destroyed !== 2) return "rewritten: made " + f.made + ", destroyed " + f.destroyed + " (plain " + p.made + ", " + p.destroyed + ")";
+  });
+  await check("gamefix: Phaser 4's field and Pokemon sprite uniforms get the same arena tints, worked out once a frame", async () => {
+    const fixed = await import("./assets/field4-Pk7rTstH.js"); // a chunk: src/gamefix.c rewrites it
+    const text = await (await fetch("./assets/field4-Pk7rTstH.js")).text();
+    const plain = new Function(text.replace(/export (function|class)/g, "$1") + "\nreturn { makeField };")();
+    const run = (mod) => {
+      let frame = 1, calls = 0, same = 0, last = null;
+      const log = [];
+      const arena = (outside, terrain) => ({ terrainType: terrain, isOutside() { calls++; return outside; },
+        getDayTint: () => [128, 128, 128], getDuskTint() { return this.isOutside() ? [113, 88, 101] : [0, 0, 0]; },
+        getNightTint() { return this.isOutside() ? [48, 48, 98] : [64, 64, 64]; } });
+      const O = { currentBattle: { waveIndex: 7 }, waveCycleOffset: 3, arena: arena(true, 1), game: { loop: { get frame() { return frame; } } } };
+      class Base {
+        constructor() { this.programManager = { setUniform: (n, v) => { log.push(n + "=" + JSON.stringify(v)); if (n === "dayTint") { same += v === last; last = v; } } }; }
+        setupUniforms(e) { log.push("base " + e); }
+      }
+      const H = mod.makeField(Base, O, () => 0.5, (e) => e.map((x) => x / 255), () => [0, 0, 0], (t) => [t, t * 2, t * 3]);
+      const a = new H(), b = new H();
+      a.setupUniforms(1); b.setupUniforms(2); a.current = { ignoreTimeTint: true, terrainColorRatio: 0.25 }; a.setupUniforms(3);
+      frame++; O.arena = arena(false, 2); a.setupUniforms(4); O.currentBattle = null; a.setupUniforms(5);
+      frame++; a.setupUniforms(6); O.arena = arena(true, 3); a.setupUniforms(7); a.setupUniforms(8);
+      return { log: log.join(";"), calls, same };
+    };
+    const f = run(fixed), p = run(plain);
+    eq(f.log, p.log, "uniforms");
+    if (!(f.calls === 15 && p.calls === 24 && f.same === 2)) return "isOutside calls " + f.calls + " (plain " + p.calls + "), same day tint array " + f.same + " times";
   });
   await check("gamefix: hatched Pokemon build their battle info only when it is used", async () => {
     const fixed = await import("./assets/hatch-Pk7rTst7.js"); // a chunk: src/gamefix.c rewrites it
