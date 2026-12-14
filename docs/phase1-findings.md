@@ -2457,3 +2457,16 @@ first creation of programs (Phaser's DeepCopy and createVAO on a getCurrentProgr
   of which drawElements 0.56 (13 draws, mostly software GL here) and the vertex buffer upload 0.11;
   setupUniforms 0.13 (5 field, 2 Pokémon), applyUniforms 0.044, finalizeTextureCount 0.043,
   getCurrentProgramSuite 0.032, pushCurrentBatchEntry 0.030.
+
+### Battles after the tween port (log319, runtime 1.2.1, 2026-12-14)
+- log319 (1.2.1, console, waves 71-79, 14 min, lake and construction site): no errors. The game
+  was compiled again at the start (new GAMEFIX_SALT, 33 s; the 3 start-up watchdogs are that), so
+  the log lists the rules that don't apply: the six Phaser 3 sprite/field pipeline rules, as
+  expected since the Phaser 4 game (their render-node forms are the "(Phaser 4)" rules). The item
+  bar rule and "arena tints per frame (Phaser 4)" apply; fastpath4 has all 9 groups.
+- Battle JS p50 median 27.8 ms (log316, 1.1.23: 33.3; log312: 34.3) with as many draws (21-28 a
+  frame); per wave 29-31 ms. JS 22 -> 44 -> 58 MB after collections, as before; heap peak 146 MB.
+- The party screen over a battle stays at ~20 fps: three 10 s windows at p50 40-50 ms JS with
+  GPU 30-36 ms a frame and 38-48 draws (the battle is still drawn under it). Opening it: frames of
+  264-333 ms (log316: 268-401).
+- Longest frames in play as before: the enemy's move choice (577 ms, getNextMove), turn ends.
