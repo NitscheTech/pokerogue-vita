@@ -2447,3 +2447,13 @@ first creation of programs (Phaser's DeepCopy and createVAO on a getCurrentProgr
   fails it.
 - Desktop, idle double battle at wave 2 (live game, Phaser 4.2.1): ~8 tween updates a frame, ~9 data
   steps in C; Tween.update 0.118 ms/frame in Phaser's code, 0.097 in C. Move animations run more.
+- The sampler overstates JS loops against time in native code. Idle battle, desktop, 1.2.1: it
+  put the icon sync at 138 of 957 JS samples (~14%), but the sync timed directly is 0.072 ms of a
+  2.1-2.5 ms frame (1.24 syncs a frame), and emptying the starter screen's 87 icons for 700
+  frames left JS per frame where it was (2.12-2.19 ms with, 2.19-2.27 without). Time spent in C
+  (ContainerWebGLRenderer, draws) seems to go to the JS that runs after it. Read the console's
+  profiles with that in mind, and time a suspect directly before working on it.
+- Desktop, same battle, a frame's flushes timed directly (ms/frame): BatchHandlerQuad.run 0.97,
+  of which drawElements 0.56 (13 draws, mostly software GL here) and the vertex buffer upload 0.11;
+  setupUniforms 0.13 (5 field, 2 Pokémon), applyUniforms 0.044, finalizeTextureCount 0.043,
+  getCurrentProgramSuite 0.032, pushCurrentBatchEntry 0.030.
