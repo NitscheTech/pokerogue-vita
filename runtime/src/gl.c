@@ -707,46 +707,45 @@ static void amap_free(GLuint id) {
     if (id && id < TEX_MAX) free(amaps[id]), amaps[id] = NULL;
 }
 
+static double amap_ms; // time spent making maps in the current upload (w_texImage2D's log line)
+
+// Block by block, four texels of a row at a time (1.2.2 made one for every Phaser 4 image upload:
+// the texel-by-texel loop it had was ~2.8x slower, the same map)
 static void amap_make(GLuint id, const uint8_t *px, int w, int h) {
     amap_free(id);
     if (!id || id >= TEX_MAX || w < AMAP_MIN || h < AMAP_MIN || w > 65535 || h > 65535) return;
+    double t0 = host_now_ms();
     int bw = (w + AMAP_BLOCK - 1) / AMAP_BLOCK, bh = (h + AMAP_BLOCK - 1) / AMAP_BLOCK;
     size_t nbytes = ((size_t)bw * bh + 7) / 8;
-    alpha_map *m = calloc(1, sizeof *m + 2 * nbytes);
+    alpha_map *m = calloc(1, sizeof *m + 2 * nbytes + 2 * (size_t)bw);
     if (!m) return;
     m->bw = (uint16_t)bw, m->bh = (uint16_t)bh;
     m->opaque = m->bits + nbytes;
-    // "opaque" starts set for every block (and is cleared by any texel under 255; the blocks past
-    // the right or bottom edge have texels that don't exist, so they never count as opaque)
-    memset(m->opaque, 0xff, nbytes);
-    for (int y = 0; y < h; y++) {
-        const uint8_t *row = px + (size_t)y * w * 4 + 3;
-        size_t base = (size_t)(y / AMAP_BLOCK) * bw;
-        for (int x = 0; x < w; x++) {
-            uint8_t a = row[(size_t)x * 4];
-            if (a == 255) {
-                size_t b = base + x / AMAP_BLOCK;
-                m->bits[b >> 3] |= (uint8_t)(1 << (b & 7));
-            } else {
-                size_t b = base + x / AMAP_BLOCK;
-                m->opaque[b >> 3] &= (uint8_t)~(1 << (b & 7));
-                if (a) m->bits[b >> 3] |= (uint8_t)(1 << (b & 7));
+    // for each block of the block row: OR and AND of its texels' alphas (scratch after the bits)
+    uint8_t *any = m->opaque + nbytes, *all = any + bw;
+    int full_w = w / AMAP_BLOCK;
+    for (int by = 0; by < bh; by++) {
+        int y0 = by * AMAP_BLOCK, y1 = y0 + AMAP_BLOCK < h ? y0 + AMAP_BLOCK : h;
+        memset(any, 0, (size_t)bw), memset(all, 0xff, (size_t)bw);
+        for (int y = y0; y < y1; y++) {
+            const uint8_t *p = px + (size_t)y * w * 4 + 3;
+            for (int bx = 0; bx < full_w; bx++, p += 4 * AMAP_BLOCK) {
+                any[bx] |= p[0] | p[4] | p[8] | p[12];
+                all[bx] &= p[0] & p[4] & p[8] & p[12];
             }
+            for (int x = full_w * AMAP_BLOCK; x < w; x++, p += 4) any[full_w] |= *p;
+        }
+        size_t base = (size_t)by * bw;
+        bool full_h = y1 - y0 == AMAP_BLOCK;
+        for (int bx = 0; bx < bw; bx++) {
+            size_t b = base + bx;
+            if (any[bx]) m->bits[b >> 3] |= (uint8_t)(1 << (b & 7));
+            // (blocks past the right or bottom edge have texels that don't exist: never opaque)
+            if (full_h && bx < full_w && all[bx] == 255) m->opaque[b >> 3] |= (uint8_t)(1 << (b & 7));
         }
     }
-    for (int bx = 0; bx < bw; bx++) // partial blocks at the edges
-        if ((bx + 1) * AMAP_BLOCK > w)
-            for (int by = 0; by < bh; by++) {
-                size_t b = (size_t)by * bw + bx;
-                m->opaque[b >> 3] &= (uint8_t)~(1 << (b & 7));
-            }
-    for (int by = 0; by < bh; by++)
-        if ((by + 1) * AMAP_BLOCK > h)
-            for (int bx = 0; bx < bw; bx++) {
-                size_t b = (size_t)by * bw + bx;
-                m->opaque[b >> 3] &= (uint8_t)~(1 << (b & 7));
-            }
     amaps[id] = m;
+    amap_ms += host_now_ms() - t0;
 }
 
 // The texels of the rectangle (cx, cy, cw, ch) of texture `id` that can be visible, as
@@ -1042,7 +1041,11 @@ FN(w_shaderSource) {
     JS_FreeCString(ctx, src);
     return JS_UNDEFINED;
 }
-FN(w_compileShader) { glCompileShader(oid(A(0))); return JS_UNDEFINED; }
+FN(w_compileShader) {
+    host_busy_before_build(); // (vitaGL compiles here, or finds it in its cache)
+    glCompileShader(oid(A(0)));
+    return JS_UNDEFINED;
+}
 FN(w_attachShader) {
     GLuint prog = oid(A(0)), sh = oid(A(1));
     glAttachShader(prog, sh);
@@ -1405,6 +1408,19 @@ bool gl_toggle_variants(void) {
     return !variants_off;
 }
 
+// At the start of a draw call, before anything is bound for it (where the loading screen can be
+// drawn over the game's state, as busy_poll does between JS calls): a copy about to be built gets
+// the loading screen first in a frame that has already run long (main.c).
+static void var_before_draw(void) {
+    GLuint prog = oid(st.bound_program);
+    vfamily *f = prog < MAX_GL_IDS && !variants_off ? families[prog] : NULL;
+    if (!f) return;
+    unsigned off = family_off(f);
+    if (!off && !f->swaps) return;
+    vcopy *c = &f->copies[off];
+    if (!c->prog && !c->failed) host_busy_before_build();
+}
+
 static GLuint var_begin(void) {
     GLuint prog = oid(st.bound_program);
     vfamily *f = prog < MAX_GL_IDS && !variants_off ? families[prog] : NULL;
@@ -1537,6 +1553,7 @@ static void name_program(GLuint prog) {
 
 FN(w_linkProgram) {
     GLuint prog = oid(A(0));
+    host_busy_before_build();
     glLinkProgram(prog);
     GLint ok = 0;
     glGetProgramiv(prog, GL_LINK_STATUS, &ok);
@@ -1908,6 +1925,7 @@ static void prof_after_frame(void) {
 
 // Time spent inside draw calls (a driver that waits for the GPU there shows up as JS time).
 FN(w_drawArrays) {
+    var_before_draw();
     textures_for_draw(ctx);
     double t0 = host_now_ms();
     GLuint root = var_begin();
@@ -1921,6 +1939,7 @@ FN(w_drawArrays) {
     return JS_UNDEFINED;
 }
 FN(w_drawArraysInstanced) {
+    var_before_draw();
     textures_for_draw(ctx);
     double t0 = host_now_ms();
     GLuint root = var_begin();
@@ -1931,6 +1950,7 @@ FN(w_drawArraysInstanced) {
     return JS_UNDEFINED;
 }
 FN(w_drawElementsInstanced) {
+    var_before_draw();
     textures_for_draw(ctx);
     double t0 = host_now_ms();
     GLuint root = var_begin();
@@ -1941,6 +1961,7 @@ FN(w_drawElementsInstanced) {
     return JS_UNDEFINED;
 }
 FN(w_drawElements) {
+    var_before_draw();
     textures_for_draw(ctx);
     double t0 = host_now_ms();
     GLuint root = var_begin();
@@ -2010,10 +2031,12 @@ static JSValue tex_image_2d(JSContext *ctx, int argc, JSValueConst *argv, int *o
 FN(w_texImage2D) {
     double t0 = host_now_ms();
     int w = 0, h = 0;
+    amap_ms = 0;
     JSValue r = tex_image_2d(ctx, argc, argv, &w, &h);
     double ms = host_now_ms() - t0;
     if (ms >= 30)
-        host_log("[gl] texImage2D %dx%d took %.0f ms (%s)", w, h, ms, argc == 6 ? "from an image or canvas" : "from data, or empty");
+        host_log("[gl] texImage2D %dx%d took %.0f ms (%s; alpha map %.0f ms)", w, h, ms,
+                 argc == 6 ? "from an image or canvas" : "from data, or empty", amap_ms);
     return r;
 }
 

@@ -228,6 +228,9 @@ void audio_init(void);                                    // audio.c: decoder th
 void audio_register(JSContext *ctx, JSValue native);      // audio.c: __native.audio*
 void savecrypt_register(JSContext *ctx, JSValue native);  // savecrypt.c: __native.aesEncrypt/aesDecrypt
 void audio_memory(size_t *pcm, size_t *mp3, int *active_voices);
+void host_busy_before_build(void); // main.c: the loading screen before a slow shader build in a long frame
+void audio_frame_begin(void); // audio.c: around each frame's JS (sounds are written out after long frames)
+void audio_frame_end(void);
 void audio_set_keep_budget(size_t bytes); // decoded M4A samples kept (config.txt audiokeep=<MB>, audio.c)
 void audio_memory_kept(size_t *kept_pcm, size_t *files, int *dropped, int *redecoded, int *written); // M4A and WAV buffers (audio.c)
 

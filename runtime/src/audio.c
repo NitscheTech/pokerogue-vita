@@ -18,7 +18,9 @@
 //   (1.1.3). A WAV (common sound effects, most move sounds) is about as big as its samples, so the
 //   first time one is chosen to drop, its samples are written to <data>/audio-cache/ on the decode
 //   thread and read back from there (1.1.5: WAVs were 26 of 32 MB decoded after 1 h 42 min, log256).
-//   The folder is emptied at start.
+//   The folder is emptied at start. Writing waits while the game's frames are long (1.2.4: a
+//   battle's start, when the card is busy reading the battle's files and saving the game: log322
+//   wrote 17 sounds there, in a 6.9 s frame).
 // One mutex protects voices and buffer reference counts; the mixer holds it while it mixes one block.
 
 #include <dirent.h>
@@ -26,6 +28,7 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -258,6 +261,7 @@ out:
 }
 
 typedef struct job {
+    double held_at; // a spill job set aside while writes wait (see writes_held_locked)
     uint32_t id;
     uint8_t *data;
     size_t size;
@@ -270,6 +274,39 @@ static pthread_mutex_t jlock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t jcond = PTHREAD_COND_INITIALIZER;
 static job *jin, *jin_tail, *jout;
 static uint32_t next_job_id = 1;
+
+// Sounds are written out once the game's frames are short again: not while a frame's JS has run
+// HOLD_FRAME_MS, nor for HOLD_QUIET_MS after one that did. Waiting jobs keep their samples (as a
+// write in progress does), so at most HOLD_MAX_BYTES of them, and none for over HOLD_MAX_MS.
+#define HOLD_FRAME_MS 150
+#define HOLD_QUIET_MS 2000
+#define HOLD_MAX_BYTES ((size_t)8 << 20)
+#define HOLD_MAX_MS 20000
+static double frame_t0;     // the current frame's JS started (0: between frames); under jlock
+static double writes_after; // under jlock
+static job *held, *held_tail;
+static size_t held_bytes;
+static int held_run; // set aside in the current stretch
+static double held_run_t0;
+
+static bool writes_held_locked(double now) {
+    if (held && (held_bytes > HOLD_MAX_BYTES || now - held->held_at > HOLD_MAX_MS)) return false;
+    return (frame_t0 && now - frame_t0 > HOLD_FRAME_MS) || now < writes_after;
+}
+
+// main.c, around each frame's JS
+void audio_frame_begin(void) {
+    pthread_mutex_lock(&jlock);
+    frame_t0 = host_now_ms();
+    pthread_mutex_unlock(&jlock);
+}
+void audio_frame_end(void) {
+    pthread_mutex_lock(&jlock);
+    double now = host_now_ms();
+    if (frame_t0 && now - frame_t0 > HOLD_FRAME_MS) writes_after = now + HOLD_QUIET_MS;
+    frame_t0 = 0;
+    pthread_mutex_unlock(&jlock);
+}
 
 static void job_push(job *j) {
     pthread_mutex_lock(&jlock);
@@ -361,10 +398,43 @@ static void *decode_thread(void *arg) {
     plat_thread_setup("pkr_audio_decode", 2, 10); // below the main and network threads
     for (;;) {
         pthread_mutex_lock(&jlock);
-        while (!jin) pthread_cond_wait(&jcond, &jlock);
-        job *j = jin;
-        jin = j->next;
-        if (!jin) jin_tail = NULL;
+        job *j = NULL;
+        while (!j) {
+            double now = host_now_ms();
+            bool hold = writes_held_locked(now);
+            if (held && !hold) { // the oldest set-aside write first
+                j = held, held = j->next;
+                if (!held) held_tail = NULL;
+                held_bytes -= pcm_size(j->spill);
+                if (!held && held_run) {
+                    host_log("[audio] %d sound writes set aside during %.1f s of long frames, done now", held_run,
+                             (now - held_run_t0) / 1000);
+                    held_run = 0;
+                }
+            } else if (jin) {
+                j = jin, jin = j->next;
+                if (!jin) jin_tail = NULL;
+                if (j->spill && (hold || held)) { // set aside (behind any already waiting)
+                    j->next = NULL, j->held_at = now;
+                    if (held_tail) held_tail->next = j;
+                    else held = j;
+                    held_tail = j;
+                    held_bytes += pcm_size(j->spill);
+                    if (!held_run++) held_run_t0 = now;
+                    j = NULL;
+                }
+            } else if (held) { // wait for the frames to get short again
+                struct timespec ts;
+                clock_gettime(CLOCK_REALTIME, &ts);
+                long long ns = ts.tv_nsec + 250000000LL;
+                ts.tv_sec += (time_t)(ns / 1000000000LL);
+                ts.tv_nsec = (long)(ns % 1000000000LL);
+                pthread_cond_timedwait(&jcond, &jlock, &ts);
+            } else {
+                pthread_cond_wait(&jcond, &jlock);
+            }
+        }
+        if (j) j->next = NULL;
         pthread_mutex_unlock(&jlock);
 
         if (j->spill) {

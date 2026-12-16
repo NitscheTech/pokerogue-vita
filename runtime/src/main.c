@@ -769,16 +769,18 @@ static void gc_during_loading(void) {
              gc_left / 1048576.0);
 }
 
-static void busy_poll(void) {
+// after_ms: how long the frame has run before the screen shows; from_gl: called from inside a GL
+// call (host_busy_before_build), which only draws.
+static void busy_draw(double after_ms, bool from_gl) {
     static double last;
     static int tick;
     if (!in_frame_js || !g_cfg.busy_after_ms || overlay_active()) return;
     double now = host_now_ms();
-    if (now - phase_t0 < g_cfg.busy_after_ms || now - last < (g_cfg.busy_after_ms < BUSY_EVERY_MS ? g_cfg.busy_after_ms : BUSY_EVERY_MS))
+    if (now - phase_t0 < after_ms || now - last < (after_ms < BUSY_EVERY_MS ? after_ms : BUSY_EVERY_MS))
         return;
     last = now;
     static double logged_t0;
-    if (logged_t0 != phase_t0 && g_cfg.busy_after_ms >= 1000) host_log("[busy] loading screen (frame running for %.0f s)", (now - phase_t0) / 1000);
+    if (logged_t0 != phase_t0 && after_ms >= 1000) host_log("[busy] loading screen (frame running for %.0f s%s)", (now - phase_t0) / 1000, from_gl ? ", building a shader" : "");
     logged_t0 = phase_t0;
     static const char *dots[] = {"Loading   ", "Loading.  ", "Loading.. ", "Loading..."};
     int pre_total, pre_left = gl_precompile_left(&pre_total);
@@ -789,10 +791,22 @@ static void busy_poll(void) {
     overlay_busy_draw(text);
     plat_swap();
     gl_restore_state();
+    if (from_gl) return;
     // The game is busy anyway: a good time to build shader variants (gl.c, which leaves the GL
     // state as it was). The next poll redraws the screen right after a slow one.
     if (pre_left) gl_precompile(BUSY_EVERY_MS / 2);
     else gc_during_loading();
+}
+
+static void busy_poll(void) { busy_draw(g_cfg.busy_after_ms, false); }
+
+// gl.c, before it builds a shader in the middle of a frame (a program or a variant copy: ~1 s each
+// on the console when vitaGL's cache can't help, during which no JS runs to call busy_poll): the
+// loading screen once the frame has run BUSY_BUILD_MS. log322: five builds of 0.8-1.6 s in a
+// battle's first frame showed a black screen for 6.9 s.
+#define BUSY_BUILD_MS 1000
+void host_busy_before_build(void) {
+    busy_draw(g_cfg.busy_after_ms < BUSY_BUILD_MS ? g_cfg.busy_after_ms : BUSY_BUILD_MS, true);
 }
 
 // The game saves its run at the start of every wave (localStorage sessionData..., or the server's
@@ -1360,6 +1374,7 @@ int main(int argc, char **argv) {
         in_frame_js = true;
         size_t gc_threshold = JS_GetGCThreshold(JS_GetRuntime(ctx));
         double t_jobs = host_now_ms();
+        if (!g_cfg.no_audio) audio_frame_begin();
         host_run_jobs(ctx);
 
         double t_js = host_now_ms();
@@ -1371,6 +1386,7 @@ int main(int argc, char **argv) {
         in_frame_js = true;
         host_run_jobs(ctx);
         in_frame_js = false;
+        if (!g_cfg.no_audio) audio_frame_end();
         // (promise jobs before the frame count too: during loads, fetched files are handled there)
         double js_ms = host_now_ms() - t_jobs;
         if (js_ms > 1000) host_log("[perf] slow frame: %.0f ms of JS", js_ms);

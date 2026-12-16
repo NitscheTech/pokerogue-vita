@@ -2540,3 +2540,24 @@ against Phaser 4.2.1 and the game's bundle (2026-12-12), and ported where its co
   0.3 s; two bot waves afterwards built no shader copy.
 - tests/phaser4: 26 checks; the new one adds a node and checks its program is made before its
   first draw and is the one that draw uses.
+
+### Battle start on a busy card: loading screen, sound writes, alpha maps (runtime 1.2.4, 2026-12-16)
+The other three fixes for log322's black first battle frame:
+- Loading screen during shader builds: a shader build is one native call (0.8-1.6 s each in
+  log322), during which no JS runs, so the loading screen (busy=, 2.5 s of a frame's JS) never got
+  drawn. Before an in-frame build (compileShader, linkProgram, or a draw whose variant copy isn't
+  built yet) main.c now draws it once the frame has run 1 s, then puts the game's GL state back
+  (as between JS calls). Desktop with precompile=0 and busy=1: shown in the frame that built 4
+  sprite copies; two waves, no GL errors, screen as before.
+- Sound writes wait for short frames: decoded sounds over the budget are written to
+  <data>/audio-cache on the decode thread (1.1.5), 17 of them in log322's 6.9 s frame, while the
+  card was also saving the game and reading the battle's files. Writes are now set aside while a
+  frame's JS has run 150 ms and for 2 s after one that did (in order; at most 8 MB or 20 s each,
+  then written anyway); a line `[audio] N sound writes set aside ...` says when they go. Desktop
+  with audiokeep=0.3 and a 5 ms threshold (test only): 93 held then written, three waves, 104
+  written, 50 brought back, the budget kept.
+- Alpha maps made block by block (4 texels of a row at a time, OR/AND of their alphas): the same
+  map as the texel-by-texel loop (400 random images, every block compared) in 0.54 ms/Mpx
+  against 1.51 (x86, -O2). Every Phaser 4 image upload makes one since 1.2.2, and any sprite
+  frame of 32 px or more can be trimmed, so they stay for all images. The slow-upload log line
+  now gives the map's share ("alpha map N ms"), to see it on the console.
