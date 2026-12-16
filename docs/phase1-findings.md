@@ -2505,3 +2505,22 @@ against Phaser 4.2.1 and the game's bundle (2026-12-12), and ported where its co
   MultiPipeline.batchFillRect and the stencil mask, which Phaser 4 replaced (render nodes, mask
   filters); a battle shows 5 Rectangles and no Graphics.
 - tests/phaser4: 25 checks (was 21), each fast path against Phaser's own code with it off.
+
+### Black screen entering a battle: sprite shader built in the frame (log322, runtime 1.2.2, 2026-12-16)
+- log322 (1.2.2, console, 3 min: Continue into wave 82, power plant, then the title screen). The
+  owner saw a long black screen with no loading notice on arriving. It is the battle's first frame:
+  6.9 s, of which ~5.8 s building copies of the game's Pokémon sprite shader (program 15: five
+  copies at 0.8-1.6 s each, one draw waiting 2.65 s). The same five took 17-35 ms in log320 and
+  every earlier Phaser 4 log (vitaGL's shader cache on the card), and the 28 built after them in
+  log322 also came from the cache (33 in 3.7 s), so the source was the one cached. At that moment
+  the card was swamped: 17 decoded move sounds written out, three game saves of 2.1-3.6 s, disk
+  cache reads at up to 4.4 s each. The runtime's loading notice only comes after 5 s of a frame
+  and can't be drawn while a shader is being built, hence black.
+- Phaser 4 links the sprite shader at the battle's first draw (Phaser 3 did it during the loading
+  screen, where gl.c's precompiling ran), so its copies are always built in that frame; usually
+  ~0.1 s in all, from the cache.
+- 1.2.2's alpha maps (trimmed quads, covers) are now made for every Phaser 4 texture upload:
+  texImage2D cost 184 ms per megapixel in log322 against 109 (log320) and 137 (log317), logged
+  uploads only. Loading screens get longer by that.
+- The game's asset manager removing listeners when a load finishes (finish -> removeListener) took
+  up to 544 ms a frame; log320 had up to 246 ms: the game's own code, as before.
