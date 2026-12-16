@@ -715,6 +715,21 @@ async function run() {
     }
     report("phaser4: the input plugin's object list kept with sets is Phaser's", !detail, detail);
   }
+  // js/bootstrap.js: a game render node's shader program is made between frames once the game adds
+  // the node, before its first draw (src/gl.c then builds its variant copies ahead of use), and that
+  // draw uses it. Phaser's own nodes are left alone.
+  {
+    const rn = game.renderer.renderNodes, node = new TestBatchHandler(rn, { name: "TestAhead" });
+    const count = () => Object.keys(node.programManager.programs).length;
+    rn.addNode("TestAhead", node);
+    const before = count();
+    await nextFrames(game, 2);
+    const made = count(), progs = JSON.stringify(Object.keys(node.programManager.programs));
+    node.programManager.getCurrentProgramSuite(); // what its first draw gets
+    const detail = before !== 0 || made !== 1 ? "programs " + before + " -> " + made :
+      progs !== JSON.stringify(Object.keys(node.programManager.programs)) ? "first draw made another: " + progs : "";
+    report("phaser4: a game render node's shader program is made before its first draw", !detail, detail);
+  }
   await nextFrames(game, 3); // a still screen again for the probe
   await probe(game, "probe_verify_gl4.js", "__vf4", 8);
   done();

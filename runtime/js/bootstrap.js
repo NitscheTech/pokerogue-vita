@@ -151,12 +151,47 @@
     rt.fastpath.set(on);
     N.log("[phaser] patched: pre-FX disabled, fast path " + (on ? "enabled" : "disabled"));
   }
+  // The game's own shader programs made when the game adds their render nodes, not at their first
+  // draw. Phaser 3 made every pipeline's program at start, during the loading screen, which is when
+  // src/gl.c builds a program's variant copies ahead of use (the "Precompile shaders" setting).
+  // Phaser 4 makes a program at its first draw: the Pokémon sprite shader's in a battle's first
+  // frame, which then built its copies there, with no loading notice: ~0.1 s from vitaGL's cache on
+  // the card, 5.8 s when the card was busy (log322, a black screen after Continue). Made here, its
+  // copies are built behind the loading screen and on the title screen. The program is the one the
+  // first draw would have made (the same configuration; Phaser keeps it by that), and making it
+  // only creates GL objects through Phaser's own wrappers. Nodes of Phaser's own are left alone.
+  function programsAhead(game, P) {
+    const RN = P.Renderer && P.Renderer.WebGL && P.Renderer.WebGL.RenderNodes, ours = new Set(), done = new Set();
+    if (RN) for (const k in RN) if (typeof RN[k] === "function") ours.add(RN[k]);
+    const until = Date.now() + 600000;
+    const check = () => {
+      const nodes = game.renderer && game.renderer.renderNodes && game.renderer.renderNodes._nodes;
+      if (!nodes) return;
+      for (const name in nodes) {
+        const n = nodes[name], pm = n && n.programManager;
+        if (!pm || done.has(n) || ours.has(n.constructor) || typeof pm.getCurrentProgramSuite !== "function") continue;
+        done.add(n);
+        if (pm.programs && Object.keys(pm.programs).length) continue; // drawn already
+        const t0 = Date.now();
+        try {
+          pm.getCurrentProgramSuite();
+          N.log("[phaser] " + name + ": shader program made ahead of its first draw (" + (Date.now() - t0) + " ms)");
+        } catch (e) {
+          N.log("[phaser] " + name + ": shader program not made ahead (" + e + ")");
+        }
+      }
+      // (the game adds its nodes while it loads; looked for until 10 minutes after start)
+      if (Date.now() > until) game.events.off("prerender", check);
+    };
+    game.events.on("prerender", check);
+  }
   function onPhaser4(P) {
     const GP = P.Game && P.Game.prototype, gboot = GP && GP.boot;
     if (typeof gboot === "function") {
       GP.boot = function () {
         const r = gboot.apply(this, arguments);
         if (this.renderer) rt.renderer = this.renderer, N.log("[phaser] " + P.VERSION + " renderer: " + (this.renderer.type === 2 ? "WebGL" : this.renderer.type));
+        if (this.renderer && this.renderer.gl && N.precompile) programsAhead(this, P);
         return r;
       };
     }

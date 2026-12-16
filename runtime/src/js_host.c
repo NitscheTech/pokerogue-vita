@@ -1473,6 +1473,7 @@ JSContext *host_js_init(void) {
     JS_SetPropertyStr(ctx, native, "debug", JS_FALSE);
 #endif
     JS_SetPropertyStr(ctx, native, "logging", JS_NewBool(ctx, host_logging())); // console.* writes to the log
+    JS_SetPropertyStr(ctx, native, "precompile", JS_NewBool(ctx, !g_cfg.no_precompile)); // js/bootstrap.js
     JS_SetPropertyStr(ctx, native, "screenWidth", JS_NewInt32(ctx, g_cfg.win_w));
     JS_SetPropertyStr(ctx, native, "screenHeight", JS_NewInt32(ctx, g_cfg.win_h));
     net_register(ctx, native);

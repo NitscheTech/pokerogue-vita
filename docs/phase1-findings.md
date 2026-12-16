@@ -2524,3 +2524,19 @@ against Phaser 4.2.1 and the game's bundle (2026-12-12), and ported where its co
   uploads only. Loading screens get longer by that.
 - The game's asset manager removing listeners when a load finishes (finish -> removeListener) took
   up to 544 ms a frame; log320 had up to 246 ms: the game's own code, as before.
+
+### Shader precompiling on Phaser 4: the game's programs made ahead (runtime 1.2.3, 2026-12-16)
+- The owner noticed that the start-up shader precompiling (launcher "Precompile shaders",
+  `precompile=` in config.txt) no longer seemed to do anything. It still ran, but only for
+  Phaser's own programs: gl.c builds a program's variant copies once the program is linked, and
+  Phaser 4 links a render node's program at its first draw, so the game's Pokémon sprite shader
+  ("PokeRogue sprite", SpriteBatchHandler) was linked in a battle's first frame and its copies
+  were built there (log322's black screen above). Desktop, live game 2026-12-16: at the title
+  screen SpriteBatchHandler and FieldSpriteBatchHandler exist with no program.
+- js/bootstrap.js now asks each of the game's render nodes for its program between frames once
+  the game adds it (`getCurrentProgramSuite()`, what its first draw calls: the same configuration,
+  kept by it), for 10 minutes after start, only with precompiling on. Phaser's own nodes are left
+  alone. Live: both made at the title in 21 and 14 ms, then 35 sprite copies precompiled there in
+  0.3 s; two bot waves afterwards built no shader copy.
+- tests/phaser4: 26 checks; the new one adds a node and checks its program is made before its
+  first draw and is the one that draw uses.
