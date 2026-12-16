@@ -2561,3 +2561,25 @@ The other three fixes for log322's black first battle frame:
   against 1.51 (x86, -O2). Every Phaser 4 image upload makes one since 1.2.2, and any sprite
   frame of 32 px or more can be trimmed, so they stay for all images. The slow-upload log line
   now gives the map's share ("alpha map N ms"), to see it on the console.
+
+### 1.2.3/1.2.4 on the console: no black battle start (log325, log326, runtime 1.2.4, 2026-12-16)
+- Two runs: log325 (6 min, Continue into wave 82 power plant, waves 82-85) and log326 (20 min,
+  waves 85-97 through factory, laboratory and island, a return to the title and Continue). Both
+  end cleanly.
+- Shaders made ahead (1.2.3): both game render nodes at the title screen (177/162 and 190/156
+  ms), then 35 sprite copies precompiled there (0.5 and 0.9 s). Not one shader copy was built in a
+  battle or a biome change afterwards (log322: five in the first battle frame, 5.8 s).
+- First battle frame after Continue: at most 1.04 s of JS (log322: 6.9 s, black). Biome changes
+  had no frame over 1 s. The remaining long frames are the game's own and come with the loading
+  screen: building the title (5.2 s: NineSlice resizing 0.95 s, atlas frames), Continue's battle
+  setup (2.2-2.9 s: localize/toCamelCase 0.8 s, loadSystem), and one collection of 2.1 s on the
+  way back to the title.
+- Sound writes (1.2.4): 17 and 15 set aside during the first 7.7-7.9 s of long frames after
+  Continue, then written; 1-12 at a time later. 51 and 95 WAVs written out, 11 and 27 read back.
+- Alpha maps on the console: 4-10 ms for a 0.25-0.4 Mpx upload (~23 ms/Mpx, ~15% of the
+  upload), 14-19 ms for 640-660 px squares. Each image texture is still uploaded twice in a row
+  (both logged at similar times), as in earlier Phaser 4 logs.
+- Memory as in log320 (1.2.1) over the same length: heap 120 -> 177 MB at 17 min (log320: 196
+  at 22 min), GPU textures 63 -> 98 MB, then back to 79 MB at the title; JS 58 MB after
+  collections throughout. The texture growth (most of the heap growth: textures spilling out of
+  video RAM into main RAM, the contiguous pool and the heap) is the next thing to look at.
