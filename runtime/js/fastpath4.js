@@ -22,6 +22,8 @@
 // 11. Trimmed quads: mostly transparent images drawn as their visible part (Phaser 3.90's, 1.2.2).
 // 12. EventEmitter.emit in C (Phaser 3.90's fast path 17, 1.2.2).
 // 13. The input plugin's object list kept with sets (Phaser 3.90's fast path 21, 1.2.2).
+// 14. A new DynamicTexture's first GPU texture deleted when its drawing context's replaces it
+//     (Phaser 4.2.1 leaks it: the game's mask filters lost ~2 MB on the console each, 1.2.5).
 //
 // localStorage PKR_FASTPATH=0 turns all of them off (as for Phaser 3), PKR_FP4_<name>=0 one of them.
 (function (g) {
@@ -1562,6 +1564,46 @@
     offer("inputList", [
       [IPL.preUpdate, "abdffa88", "InputPlugin.preUpdate"], [IPL.queueForInsertion, "16b94584", "InputPlugin.queueForInsertion"],
     ], [[IPL, "preUpdate", preUpdate], [IPL, "queueForInsertion", queueForInsertion]]);
+  }
+
+  // 14. DynamicTexture's first texture. Its TextureSource makes a GPU texture of the texture's size
+  //     (TextureSource.init, as for any render texture), then the DynamicTexture constructor sets the
+  //     source's glTexture to its drawing context's own texture, and nothing deletes the first one:
+  //     it stays in renderer.glTextureWrappers, unreachable, until the game ends. The game's mask
+  //     filters (FilterMask.updateDynamicTexture) each make a full-screen one, again and again: a
+  //     desktop bot run had 9 leaked after 5 minutes; the console's textures grew 63 -> 98 MB in 17
+  //     minutes (log326), past video RAM into the game's heap. Here the first texture is deleted at
+  //     the moment the source's glTexture is set to another (an empty texture nothing drew into or
+  //     holds); a source whose texture is never replaced keeps it.
+  const TS = P.Textures && P.Textures.TextureSource && P.Textures.TextureSource.prototype;
+  const DT = P.Textures && P.Textures.DynamicTexture;
+  const dynStats = { made: 0, deleted: 0, mb: 0 };
+  rt.dynTextureStats = dynStats; // tests
+  if (TS && DT && typeof TS.init === "function") {
+    const origInit = TS.init;
+    const init = function init(game) {
+      origInit.call(this, game);
+      const first = this.glTexture, renderer = this.renderer;
+      if (!this.isRenderTexture || !first || !renderer || !renderer.gl) return;
+      dynStats.made++;
+      const src = this;
+      Object.defineProperty(src, "glTexture", {
+        configurable: true, enumerable: true,
+        get() { return first; },
+        set(v) {
+          Object.defineProperty(src, "glTexture", { value: v, writable: true, configurable: true, enumerable: true });
+          if (v !== first) {
+            dynStats.deleted++, dynStats.mb += (first.width * first.height * 4) / 1048576;
+            renderer.deleteTexture(first);
+            if (dynStats.deleted === 1 || dynStats.deleted % 25 === 0)
+              N.log("[fastpath4] dynTexture: " + dynStats.deleted + " leftover first textures deleted (" + dynStats.mb.toFixed(0) + " MB as Phaser sizes them)");
+          }
+        },
+      });
+    };
+    offer("dynTexture", [
+      [TS.init, "762b9d11|13dade19", "TextureSource.init"], [DT, "4e133e22", "DynamicTexture"],
+    ], [[TS, "init", init]]);
   }
 
   let on = false;

@@ -2583,3 +2583,26 @@ The other three fixes for log322's black first battle frame:
   at 22 min), GPU textures 63 -> 98 MB, then back to 79 MB at the title; JS 58 MB after
   collections throughout. The texture growth (most of the heap growth: textures spilling out of
   video RAM into main RAM, the contiguous pool and the heap) is the next thing to look at.
+
+### Texture memory growth: Phaser 4.2.1 leaks a texture per DynamicTexture (runtime 1.2.5, 2026-12-16)
+- log326 (and log320, 1.2.1): GPU textures 63 -> 98 MB over 17 minutes at a steady count
+  (~610-700), heap 120 -> 177 MB as textures went past video RAM into main RAM, the contiguous
+  pool and the heap; the pools were nearly full, so eviction ran in its pressure mode and still
+  couldn't bring it down: what grew wasn't evictable.
+- Desktop, bot runs with a probe that sorts every texture wrapper Phaser has
+  (renderer.glTextureWrappers) by owner (the texture manager, a framebuffer) with its stored size
+  (new debug native textureInfo): full-screen textures owned by nothing grew 4 -> 12 by wave 14,
+  and a search of everything reachable from the game found no reference to them. A hook on
+  createTexture2D gave their origin: TextureSource.init <- Texture <- DynamicTexture <-
+  TextureManager.addDynamicTexture <- FilterMask.updateDynamicTexture (Phaser 4's mask filter,
+  in the game's bundle).
+- The bug (Phaser 4.2.1): a TextureSource whose image is a render texture makes an empty GPU
+  texture of its size in init; the DynamicTexture constructor then sets the source's glTexture to
+  its drawing context's texture, and the first one is never deleted. 1920x1080 here, stored at
+  half size by gl.c: ~2 MB on the console each. The game's mask filters make one per mask.
+- js/fastpath4.js 14 ("dynTexture"): TextureSource.init followed by a one-time setter on the
+  source's glTexture that deletes the first texture when another replaces it. Shape-checked
+  (TextureSource.init 762b9d11 in the game's bundle, 13dade19 in npm's build; DynamicTexture
+  4e133e22). Desktop bot, 5 minutes: 0 leftover textures (was 9), 4 made and 4 deleted.
+  tests/phaser4 (27 checks): a new DynamicTexture leaves 2 textures with Phaser's code, 1 with the
+  fix, none after removal, and draws the same pixels.

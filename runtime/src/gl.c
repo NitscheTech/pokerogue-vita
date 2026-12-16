@@ -947,6 +947,16 @@ static JSValue n_texture_dump(JSContext *ctx, JSValueConst this_val, int argc, J
     return JS_NewString(ctx, all);
 }
 
+// glTextureInfo(webglTexture) -> [id, bytes as stored] (diagnostics: which textures hold the memory)
+static JSValue n_texture_info(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    GLuint id = argc > 0 ? oid(argv[0]) : 0;
+    JSValue a = JS_NewArray(ctx);
+    JS_SetPropertyUint32(ctx, a, 0, JS_NewInt32(ctx, (int32_t)id));
+    JS_SetPropertyUint32(ctx, a, 1, JS_NewInt64(ctx, id && id < 65536 ? tex_bytes[id] : 0));
+    return a;
+}
+
 void gl_texture_memory(size_t *bytes, size_t *peak, int *count) {
     *bytes = tex_total;
     *peak = tex_peak;
@@ -2358,6 +2368,7 @@ void gl_register(JSContext *ctx, JSValue native) {
     for (int i = 0; i < TEX_MAX; i++) texrec[i].src = JS_UNDEFINED;
     JS_SetPropertyStr(ctx, native, "createWebGLPrototype", JS_NewCFunction(ctx, n_create_gl_proto, "createWebGLPrototype", 0));
     JS_SetPropertyStr(ctx, native, "textureDump", JS_NewCFunction(ctx, n_texture_dump, "textureDump", 1));
+    JS_SetPropertyStr(ctx, native, "textureInfo", JS_NewCFunction(ctx, n_texture_info, "textureInfo", 1));
     JS_SetPropertyStr(ctx, native, "alphaBox", JS_NewCFunction(ctx, n_alpha_box, "alphaBox", 5));
 }
 

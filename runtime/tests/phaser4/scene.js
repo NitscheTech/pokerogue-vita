@@ -715,6 +715,45 @@ async function run() {
     }
     report("phaser4: the input plugin's object list kept with sets is Phaser's", !detail, detail);
   }
+  // js/fastpath4.js 14: a new DynamicTexture keeps one GPU texture (Phaser 4.2.1 also leaves its
+  // TextureSource's first one behind for good), and it draws the same with the first one deleted.
+  {
+    const r = game.renderer, gl = r.gl, sc = game.scene.getScene("test");
+    let detail = groups.includes("dynTexture") ? "" : "not installed";
+    if (!detail) {
+      const shown = sc.children.list.filter((o) => o.visible);
+      shown.forEach((o) => o.setVisible(false));
+      const shot = () => new Promise((res) => game.events.once("postrender", () => {
+        const px = new Uint8Array(gl.drawingBufferWidth * gl.drawingBufferHeight * 4);
+        gl.readPixels(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        res(px);
+      }));
+      const run = async (on) => {
+        fp.set(on);
+        const key = "pkr-dt-" + on, n0 = r.glTextureWrappers.length, s0 = rt.dynTextureStats.deleted;
+        const dt = sc.textures.addDynamicTexture(key, 128, 64);
+        dt.fill(0x3366cc, 1, 0, 0, 128, 64).draw(sc.make.image({ key: "atlas", frame: "f2", x: 40, y: 30 }, false)).render();
+        const kept = r.glTextureWrappers.length - n0, deleted = rt.dynTextureStats.deleted - s0;
+        const img = sc.add.image(300, 200, key).setScale(2);
+        await nextFrames(game, 2);
+        const px = await shot();
+        img.destroy();
+        sc.textures.remove(key);
+        await nextFrames(game, 1);
+        return { kept, deleted, gone: r.glTextureWrappers.length - n0, px };
+      };
+      const off = await run(false), on = await run(true);
+      fp.set(true);
+      shown.forEach((o) => o.setVisible(true));
+      let diff = 0, lit = 0;
+      for (let i = 0; i < on.px.length; i += 4) { if (on.px[i + 2] !== off.px[i + 2] || on.px[i] !== off.px[i]) diff++; if (off.px[i + 2] > 150) lit++; }
+      const vitagl = /SGX543/.test(String(gl.getParameter(gl.RENDERER)));
+      const counts = { off: [off.kept, off.deleted, off.gone], on: [on.kept, on.deleted, on.gone] };
+      if (off.kept !== 2 || on.kept !== 1 || on.deleted !== 1 || off.deleted !== 0 || on.gone !== 0) detail = "textures kept/deleted/left after removal " + JSON.stringify(counts);
+      else if (!vitagl && (diff || lit < 5000)) detail = "pixels: " + diff + " differ, " + lit + " lit";
+    }
+    report("phaser4: a DynamicTexture keeps one GPU texture and draws the same", !detail, detail);
+  }
   // js/bootstrap.js: a game render node's shader program is made between frames once the game adds
   // the node, before its first draw (src/gl.c then builds its variant copies ahead of use), and that
   // draw uses it. Phaser's own nodes are left alone.
