@@ -287,26 +287,28 @@ int plat_gamepads(plat_gamepad *out, int max) {
     if (slow_down) p->buttons[11] = 1.0f;
     // The game's "submit" (button 17, the DualShock touchpad click: start the run in starter select,
     // send a form) has no button either: START held for 0.45 s. So that holding it doesn't open the
-    // menu first, a short press reaches the game when START is released, as a press of 120 ms and
-    // of at least 8 readings: a frame that takes longer than that (a save, a shader build) would
-    // otherwise never see it. starthold=0: off.
+    // menu first, a short press reaches the game when START is released. Both are sent as a press
+    // that ends once the game has read it (one reading by js_host.c's gamepads(), or 8 readings
+    // where no game runs: start screen, dialogs). Not for a fixed time: with a press of 120 ms and
+    // at least 8 readings the menu opened and closed again on the console (2026-12-19; probably
+    // the game's repeat of a held button, with the press stretched over slow frames). starthold=0: off.
     // Called more than once a frame with the same reading: the edges below are only seen once.
     if (!g_cfg.no_start_hold) {
         static bool was_down, held;
-        static double down_at, tap_until;
-        static int tap_reads;
+        static double down_at;
+        static int tap_reads, submit_reads; // readings left of a press being sent
         bool down = b & SCE_CTRL_START;
         double now = host_now_ms();
-        if (down && !was_down) down_at = now, held = false;
-        if (down && now - down_at >= 450) held = true;
-        if (!down && was_down && !held) tap_until = now + 120, tap_reads = 8;
-        if (down) tap_reads = 0, tap_until = 0;
+        if (down && !was_down) down_at = now, held = false, tap_reads = 0;
+        if (down && !held && now - down_at >= 450) held = true, submit_reads = 8;
+        if (!down && was_down && !held) tap_reads = 8;
         was_down = down;
-        bool tap = !down && (now < tap_until || tap_reads > 0);
-        if (tap_reads > 0) tap_reads--;
-        p->buttons[9] = tap ? 1.0f : 0.0f;
-        p->buttons[17] = down && held ? 1.0f : 0.0f;
+        p->buttons[9] = tap_reads > 0 ? 1.0f : 0.0f;
+        p->buttons[17] = submit_reads > 0 ? 1.0f : 0.0f;
+        if (tap_reads > 0) tap_reads = g_pad_read_by_game ? 0 : tap_reads - 1;
+        if (submit_reads > 0) submit_reads = g_pad_read_by_game ? 0 : submit_reads - 1;
     }
+    g_pad_read_by_game = false;
     // L2 and R2 (the game: cycle gender / ability in starter select): a touch on the upper half of
     // the rear touchpad, left or right side. The lower half, where fingers rest while holding the
     // console, does nothing. Off while one of the game's text fields is on screen: until 0.20 the

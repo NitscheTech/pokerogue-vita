@@ -2623,8 +2623,10 @@ handler's members (all 52 checks pass on the desktop); against the real game's w
   the touchpad click (button 17), none of which the Vita has. UP / DOWN while holding L + R are L3 /
   R3 (the D-pad press is kept from the game; L and R alone do nothing in a battle). START held for
   0.45 s is submit; so that the menu doesn't open first, a short press now reaches the game when
-  START is released (as a press of 120 ms and at least 8 readings, so that a frame longer than
-  120 ms can't miss it). `starthold=0` in config.txt gives START as before. A controller's real
+  START is released. (First as a press of 120 ms and at least 8 readings: on the console the menu
+  opened and closed again at once, 2026-12-19, cause not measured, probably the game repeating a
+  held button over slow frames. Now the press, and submit's, ends with the first reading that goes
+  to the game, or after 8 readings where no game runs.) `starthold=0` in config.txt gives START as before. A controller's real
   L3 / R3 (PS TV) still work. L + R +
   CROSS was not used for submit: in starter select L and R cycle form and shiny on the way.
 - Dev builds made by a fork's CI read the fork's dev-build release (PKR_REPO from

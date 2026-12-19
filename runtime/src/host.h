@@ -140,6 +140,7 @@ void plat_set_frame_interval(int vblanks); // 1: every vblank (60 Hz), 2: every 
 void plat_gpu_stats(double *avg_ms, double *max_ms, int *samples); // debug builds: sampled GPU time per frame
 void plat_drawable_size(int *w, int *h);
 int plat_gamepads(plat_gamepad *pads, int max);
+extern bool g_pad_read_by_game; // set by js_host.c for its call: this reading goes to the game (platform_vita.c)
 // Inject a synthetic key press/release (control channel).
 void plat_inject_key(const char *key, bool down);
 // Inject a synthetic pointer event at window coordinates (control channel).

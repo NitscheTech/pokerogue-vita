@@ -842,6 +842,8 @@ static JSValue n_wait_writes(JSContext *ctx, JSValueConst this_val, int argc, JS
     return JS_UNDEFINED;
 }
 
+bool g_pad_read_by_game;
+
 // The same array as the previous call while nothing changed (js/input.js then keeps its pad objects).
 static JSValue n_gamepads(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     static plat_gamepad last[4];
@@ -849,7 +851,9 @@ static JSValue n_gamepads(JSContext *ctx, JSValueConst this_val, int argc, JSVal
     static int last_n = -1;
     static JSValue last_arr; // valid once last_n >= 0
     plat_gamepad pads[4];
+    g_pad_read_by_game = true;
     int n = plat_gamepads(pads, 4);
+    g_pad_read_by_game = false;
     if (osk_mutes_pad() || link_mutes_pad()) // the built-in keyboard or a shown link has the controls
         for (int i = 0; i < n; i++) memset(pads[i].axes, 0, sizeof pads[i].axes), memset(pads[i].buttons, 0, sizeof pads[i].buttons);
     bool same = n == last_n;
