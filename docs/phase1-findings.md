@@ -2796,3 +2796,24 @@ were not applied (sprite colours, arena uniforms and tints, arena sprites drawn 
 without AudioDecoder, the item list cursor). So the game ran on Phaser's own code. Upstream ported
 the fast paths the same day (its 1.2.6, then 1.3 to 1.3.2); the fork merged 1.3.2 (fork 1.3.3).
 Not measured yet on that console with the port.
+
+### Fork 1.3.3 on the owner's console: fast paths back, waits at trainer waves unexplained (2026-12-19, build 44b0e09)
+PCH-1004, 976 s, online, waves 63-69 (trainers at 64 and 66), first start of this build.
+- fastpath4: every group installed or not needed; no gamefix warning. In play (from wave 63, 91
+  [perf] lines): median 43.5 fps (quarter below 37.1, lowest 17.8), median p50 of JS 20.3 ms per
+  frame. The 1.2.5-based build an hour earlier, on the same game build: median 10.6 fps.
+- First start only: module graph and start-up frames of 21.9 s, 6.1 s and 9.4 s; a 30.8 s frame at
+  the title while Phaser's and the game's shader programs were built at their first draw ("made
+  ahead from the next start"); 35 shader variants precompiled in 67.3 s in the background.
+- Long frames in play: 1.5 s at the start of trainer wave 66 (genPartyMember ->
+  generateMoveset in the sample), 1.1 s at wave 68 (a mystery encounter's trade options), the
+  save's JSON.stringify ~0.5 s at wave ends, the reward shop's option texts ~0.5 s, a 1.4 s
+  collection after a save, and 4.4 s (1.8 s of it a collection, under the loading screen) going
+  back to the title. No frame over 1.5 s between waves 63 and 69.
+- The owner reports the beaten trainer staying on screen for about 10 s after the reward shop
+  before the next wave comes. The log has no frame over 1.5 s there and frame rates of 36-47 fps
+  around the wave 64 -> 65 change, so the game is waiting, not computing; one request was pending
+  at t=505.9 s, and the victory and biome music (1.4 and 2.0 MB) came from the disk cache in 449
+  and 717 ms. What it waits for can't be told from this log: no line marks the game's phases.
+- Memory: heap in use 132 -> 182 MB over 10 minutes with JS left by collections flat at 60 MB;
+  GPU textures 55-64 MB.
