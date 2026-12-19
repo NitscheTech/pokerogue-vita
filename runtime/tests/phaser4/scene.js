@@ -302,6 +302,27 @@ async function run() {
     report("phaser4: shader additions switched on and off pick Phaser's program", ok && a0 === b0 && a0b === a0 && a1 === b1 && a1 !== a0 && a2 === b2 && a2 === a0,
       rt.fp4BatchStats ? "flag changes " + rt.fp4BatchStats().flagChanges : "");
   }
+  // Programs made ahead (js/bootstrap.js programsLearned): the gradient shape's is built at start,
+  // so the first shape with a gradient builds nothing at its draw; a program built at a draw (the
+  // one above with the additions switched off) is remembered in <data>/shader-programs.json.
+  {
+    const f = game.renderer.shaderProgramFactory, sc = game.scene.getScene("test");
+    const ahead = Object.keys(f.programs).filter((k) => k.includes("ShapeGradient"));
+    const n0 = Object.keys(f.programs).length;
+    const grad = sc.add.rectangle(10, 500, 60, 20).setOrigin(0, 0).setFillLinearGradient(0, 0, 60, 0, [0xff0000, 0x0000ff]);
+    await nextFrames(game, 2);
+    const built = Object.keys(f.programs).length - n0;
+    const pm = game.renderer.renderNodes.getNode("BatchHandlerShape").programManager;
+    const drawn = pm.getAddition("ShapeGradient") && !pm.getAddition("ShapeGradient").disable;
+    grad.destroy();
+    if (globalThis.__native.waitWrites) globalThis.__native.waitWrites();
+    let saved = null;
+    try { saved = JSON.parse(globalThis.__native.readFile("shader-programs.json")); } catch (e) { saved = String(e); }
+    const kept = saved && Array.isArray(saved.programs) ? saved.programs : [];
+    const quad = kept.some((e) => e.node === "BatchHandlerQuad" && e.adds.some((a) => a.name === "SmoothPixelArt"));
+    report("phaser4: shader programs made ahead and remembered", ahead.length === 1 && drawn && built === 0 && quad && saved.phaser === Phaser.VERSION,
+      JSON.stringify({ ahead, drawn, built, kept: kept.map((e) => e.node + ":" + e.adds.map((a) => a.name).join("+")) }));
+  }
   // The update list (js/fastpath4.js 4): playing animations advance, a finished one stops, a sprite
   // added later animates too, and stopped ones leave the set.
   const scene = game.scene.getScene("test"), playing = rt.fp4Playing;

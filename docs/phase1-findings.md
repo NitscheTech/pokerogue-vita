@@ -2685,3 +2685,17 @@ The other three fixes for log322's black first battle frame:
   stall: the next run should take it from the cache.
 - Other long frames: start-up (Continue setup 9.5 s, module loading) and the 2.8 s battle setup
   at wave 109 (`StatsContainer` polygons and the save's JSON), both seen before.
+
+### Phaser's shader programs made ahead too (runtime 1.3.1, Phaser 4.3.0, 2026-12-19)
+- After log338's 3.4 s stall (the gradient shape shader built at its first draw in battle), every
+  program Phaser builds is remembered in `<data>/shader-programs.json`: its render node, the shader
+  additions switched on (by name, with their source) and the features. From the next start they
+  are built from the first frame on, one per frame, so a draw finds them built
+  (js/bootstrap.js `programsLearned`). An addition the node still has is taken from the node, so a
+  Phaser or game update that changes a shader builds the new source. The gradient shape's program
+  (`SHAPE__ShapeGradient`) is made at every start, so it's built ahead even before it's remembered.
+  `precompile=0` turns this off with the rest.
+- Each program still built at a draw logs `[phaser] shader program <key> built at its first draw
+  (N ms)`, so a log shows what is still built during play.
+- tests/phaser4: on the second start, 5 remembered programs were made ahead (23 ms on desktop), and
+  the first gradient shape built no program at its draw.
