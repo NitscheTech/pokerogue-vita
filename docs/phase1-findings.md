@@ -2666,3 +2666,22 @@ The other three fixes for log322's black first battle frame:
   - After the first battle frame no frame went over 1 s.
 - Memory: heap 141-147 MB; GPU textures 80 MB after loading, then 53-57 MB; 3 collections, at most
   1.4 s.
+
+### 1.3 over 11 minutes: steady, one shader build in battle (log338, runtime 1.3, 2026-12-19)
+- Waves 101-109, 11 minutes. In battle the median p50 was 28.6 ms of JS per frame (log335: 29.3).
+  The previous run (log336) ended cleanly.
+- Memory: heap 121 -> 139 MB over the session; JS left by a collection stayed at 59 MB from wave 101
+  on; GPU textures 42-64 MB (peak 94 MB while loading). 3 collections, at most 1.4 s.
+- One 3.7 s frame in battle (wave 102, under the loading screen). The sampler put 3419 ms in
+  `DeepCopy` under `ProgramManager.getCurrentProgramSuite`, called from Phaser 4.3's new
+  `BatchHandlerShape.run`. That is a misreading: a sample is given the time since the previous
+  sample, and samples are only taken at the interpreter's interrupt checks, so the time was spent in
+  the native GL calls just before (`getShaderProgram` -> compiling and linking a new shader), and
+  `DeepCopy(config)` was the first JS after them. The configs it copies are a few small objects.
+  No collection ran in that frame (its `[perf]` line has no "GC in").
+  The shape shader with `FEATURE_GRADIENT` is new in Phaser 4.3, so it wasn't in vitaGL's shader
+  cache yet. bootstrap.js's `programsAhead` only builds the game's own nodes' programs (sprite and
+  field sprite), not Phaser's, and only in their current configuration. Expected to be a one-time
+  stall: the next run should take it from the cache.
+- Other long frames: start-up (Continue setup 9.5 s, module loading) and the 2.8 s battle setup
+  at wave 109 (`StatsContainer` polygons and the save's JSON), both seen before.
