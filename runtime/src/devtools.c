@@ -482,6 +482,10 @@ bool dev_offer_update(void) {
         else if (strcmp(inst_commit, commit)) inst_id[0] = 0; // installed some other way since
     }
 
+    if (!net_connected()) { // (no Wi-Fi: the lookup would wait for its timeouts before the start screen)
+        host_log("[dev] no network connection: not looking for a test build");
+        return false;
+    }
     overlay_present("PokeRogue\n\nLooking for a new test build...");
     size_t len = 0;
     long status = 0;

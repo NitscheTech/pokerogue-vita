@@ -1159,7 +1159,7 @@ static void usage(void) {
             "usage: pokerogue-rt [--url URL] [--js DIR] [--data DIR] [--control FILE] [--frames N] [--size WxH]\n");
 }
 
-bool g_relaunch;
+bool g_relaunch, g_relaunch_to_start;
 
 // location.reload: the game asks for it after importing save data. The app restarts and goes
 // straight back to the same game (online or offline) instead of the start screen.
@@ -1167,12 +1167,12 @@ static void relaunch(JSContext *ctx, int argc, char **argv) {
     host_call_rt(ctx, "flushStorage", 0, NULL);
     char path[600];
     snprintf(path, sizeof path, "%s/relaunch.txt", g_cfg.data_dir);
-    FILE *f = fopen(path, "w");
+    FILE *f = g_relaunch_to_start ? NULL : fopen(path, "w");
     if (f) {
         fputs(g_cfg.local_dir ? "offline" : "online", f);
         fclose(f);
     }
-    host_log("[app] restarting (the game asked to reload the page)");
+    host_log(g_relaunch_to_start ? "[app] restarting to the start screen" : "[app] restarting (the game asked to reload the page)");
     host_log_flush();
     plat_relaunch(argc, argv);
     host_log("[app] restart failed; carrying on");
@@ -1251,7 +1251,14 @@ int main(int argc, char **argv) {
 #endif
         int choice = launcher_run(have_offline, offline_version, bench_ok, launcher_poll);
         if (choice < 0) return 0;
-        if (choice == 0) break;
+        if (choice == 0) {
+            if (net_connected()) break;
+            // Not at all on the network: said here, and back to the start screen to try again (or
+            // to the offline game), instead of the game's code failing to load a while later.
+            host_log("[start] play online chosen without a network connection");
+            ui_message_wait("No Wi-Fi connection\n\nConnect the console to Wi-Fi\n(Settings > Network), then choose\n\"Play online\" again.");
+            continue;
+        }
 #ifdef PKR_DEBUG
         if (choice == 4) {
             bench_mode();

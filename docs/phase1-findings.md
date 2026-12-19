@@ -2632,3 +2632,22 @@ handler's members (all 52 checks pass on the desktop); against the real game's w
 To check on the console: the tint is visible on fields and buttons (NineSlice.setTint on Phaser 4);
 START's short press in the start screen, the keyboard and the game's menu; the hold in starter
 select; L + R + UP/DOWN changing the game speed.
+
+### No network at the start (runtime 1.2.6, 2026-12-19; fork)
+First start of the 1.2.6 dev build on the fork owner's console (PCH-1004), Wi-Fi not connected:
+"only a black screen" (no log yet, so where it stood is not known; how long it was left is not
+known either). Not reproduced: the desktop runtime without a network showed "PokeRogue could not
+start ... Check that Wi-Fi is connected, then restart the app" after three failed name lookups, and
+Vita3K has a network. What a console without a connection does differently is unmeasured; a guess
+is that name lookups wait for long timeouts there (libcurl is built without the threaded resolver,
+so CURLOPT_TIMEOUT doesn't end them), first in the dev build's look for a test build.
+Changed, so that no request is started without a connection:
+- net_connected() (Vita: sceNetCtlInetGetState is CONNECTED; elsewhere true). The dev build's look
+  for a test build is skipped without it; "Play online" on the start screen says "No Wi-Fi
+  connection" and returns to the start screen.
+- js/bootstrap.js: when the game's page can't be fetched, a choice ("Try again" / "Back to the start
+  screen") instead of a message that could only be left with START + SELECT. Both restart the app
+  (N.relaunch(toStart)). Desktop without a network: the choice shows, "Try again" restarts and
+  fails again as it should.
+To check on the console: start without Wi-Fi (start screen at once; the message on "Play online"),
+and with Wi-Fi. If the screen is black again: `ux0:data/pokerogue/log.txt` says where.

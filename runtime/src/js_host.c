@@ -1379,9 +1379,11 @@ static JSValue n_parse_revived(JSContext *ctx, JSValueConst this_val, int argc, 
     return out;
 }
 
-// relaunch(): location.reload, done by restarting the app after this frame (main.c)
+// relaunch(toStart): location.reload, done by restarting the app after this frame (main.c);
+// toStart: to the start screen instead of back into the same game (js/bootstrap.js, no connection)
 static JSValue n_relaunch(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     g_relaunch = true;
+    g_relaunch_to_start = argc > 0 && JS_ToBool(ctx, argv[0]);
     return JS_UNDEFINED;
 }
 
@@ -1413,7 +1415,7 @@ static const JSCFunctionListEntry native_funcs[] = {
     JS_CFUNC_DEF("pickPoll", 0, n_pick_poll),
     JS_CFUNC_DEF("choose", 2, n_choose),
     JS_CFUNC_DEF("choicePoll", 0, n_choice_poll),
-    JS_CFUNC_DEF("relaunch", 0, n_relaunch),
+    JS_CFUNC_DEF("relaunch", 1, n_relaunch),
     JS_CFUNC_DEF("setPerfTag", 1, n_set_perf_tag),
     JS_CFUNC_DEF("parseRevived", 5, n_parse_revived),
     JS_CFUNC_DEF("showMessage", 1, n_show_message),

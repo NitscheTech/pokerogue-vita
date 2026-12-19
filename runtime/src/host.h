@@ -170,6 +170,7 @@ void url_resolve(const char *base, const char *url, char *out, size_t n);
 // ---------------------------------------------------------------- networking (net.c)
 
 void net_init(void);
+bool net_connected(void); // Vita: Wi-Fi joined and an address given; elsewhere true
 void net_shutdown(void);
 void host_js_set_interrupt(JSInterruptHandler *cb);
 // Compiled-code cache (js_host.c), used by precompile.c
@@ -288,6 +289,7 @@ int dialog_choice_poll(void); // the option chosen (reported once), else -1
 // Restarts the app (location.reload), straight back into the online or offline game.
 void plat_relaunch(int argc, char **argv);
 extern bool g_relaunch;
+extern bool g_relaunch_to_start; // without relaunch.txt: the start screen comes up
 const char *host_version_string(void);  // "PokeRogue Vita 0.18 (abc1234)"
 
 // Bytes held by decoded-image objects: compressed files kept, and decoded pixels currently alive.

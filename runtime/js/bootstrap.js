@@ -325,6 +325,23 @@
   boot().catch((e) => {
     N.log("[boot] failed: " + e + "\n" + (e && e.stack || ""));
     const net = /fetch|resolve|connect|SSL|timed? ?out/i.test(String(e));
+    // No network (Wi-Fi off, or not connected yet after waking the console): a choice instead of a
+    // message that could only be left by quitting. Either way the app restarts (main.c relaunch):
+    // straight back here, or to the start screen, where the offline game is.
+    if (net && N.choose && N.choicePoll && N.relaunch && rt.frameHooks) {
+      N.showMessage(null); // the "Connecting to ..." screen is drawn instead of dialogs while it is set
+      N.choose("No connection to PokeRogue (" + String(e).replace(/^TypeError: (Failed to fetch: )?/, "") + "). " +
+        "Check that Wi-Fi is on and connected (Settings > Network), then try again.",
+        "Try again\nBack to the start screen");
+      const hook = () => {
+        const r = N.choicePoll();
+        if (r < 0) return;
+        rt.frameHooks.splice(rt.frameHooks.indexOf(hook), 1);
+        N.relaunch(r !== 0);
+      };
+      rt.frameHooks.push(hook);
+      return;
+    }
     N.showMessage("PokeRogue could not start\n\n" + String(e).replace(/^TypeError: /, "") + "\n\n" +
       (net ? "Check that Wi-Fi is connected, then restart the app.\n\n" : "") +
       "Log: ux0:data/pokerogue/log.txt\nPress START + SELECT to quit.");
