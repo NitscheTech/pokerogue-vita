@@ -29,6 +29,9 @@ typedef struct {
                              // button press (default 120; 0: not shown, as in the Vita3K boot check)
     bool fps30;              // config.txt fps30=1: a frame every other vblank (30 fps), steadier than
                              // 30-45 (start screen toggle; L + R + SQUARE in game)
+    bool no_start_hold;      // config.txt starthold=0: START reaches the game as it is pressed. Default: a
+                             // short press is START when released, held 0.45 s it is the game's "submit"
+                             // (the DualShock touchpad click, which the Vita has no button for)
     bool hud;                // debug line over the game (config.txt hud=1; SELECT while holding L+R)
     bool sample;             // profiler sampling without the debug line (control channel "profile",
                              // config.txt sample=1; on from the start in profiling builds)

@@ -166,7 +166,8 @@ From the pokerogue-nx fork (Switch/Android, merged our 1.0.6; reviewed 2026-11-0
 - Done in 1.0.16 (confirmed in log220): with the console's clock more than 30 s off, Date.now() had a
   fraction (net.c's offset), and PokeRogue's save API rejected the save; the offset is now whole ms.
 - Login and register screens without D-pad navigation (login still needs a tap or SELECT-and-cross
-  after the password); the fork's runtime/js/modal-controls.js adds focus navigation. Not ported yet.
+  after the password); the fork's runtime/js/modal-controls.js adds focus navigation. (1.2.6:
+  js/modal_nav.js, untested on the console.)
 
 Memory over long sessions (log256: 217 of 256 MB in use after 1 h 42 min):
 - Done in 1.1.5 (2026-11-18): unused parsed move animations dropped at new biomes (a gamefix rule
@@ -180,7 +181,8 @@ Memory over long sessions (log256: 217 of 256 MB in use after 1 h 42 min):
 Features and checks:
 - Untested on the console: save import/export and the restart after an import (0.41), QR links (0.40).
 - Login uses the built-in keyboard; Discord/Google sign-in can't work (a QR code explains it).
-- Most game settings are untested; the game's "submit" button (touchpad click) is unmapped.
+- Most game settings are untested. (1.2.6: the game's "submit" is START held, speed up / slow down
+  are L + R + UP / DOWN; untested on the console.)
 - Video elements show a stand-in frame (no video decoding).
 
 ## Requirements on the Vita

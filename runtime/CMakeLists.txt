@@ -167,6 +167,11 @@ endif()
 target_compile_definitions(pokerogue-rt PRIVATE PKR_VERSION="${PKR_VERSION}" PKR_COMMIT="${PKR_COMMIT}" PKR_TITLE_ID="${PKR_TITLE_ID}")
 if(PKR_DEV)
   target_compile_definitions(pokerogue-rt PRIVATE PKR_DEV=1)
+  # owner/name of the GitHub repository whose dev-build release this build updates from (a fork's CI
+  # passes its own; src/devtools.c has the default).
+  if(PKR_REPO)
+    target_compile_definitions(pokerogue-rt PRIVATE PKR_REPO="${PKR_REPO}")
+  endif()
 endif()
 # Profiling build: the built-in profiler samples from the start, every 1,000 JS operations, and
 # reports to the log every 30 s (src/profiler.c). A test build for one measurement, not for play:

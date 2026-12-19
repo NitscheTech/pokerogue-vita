@@ -930,6 +930,8 @@ static void save_screenshot(const char *path) {
 //   gamefix=0                       the game's code exactly as it is, without gamefix.c's rewrites
 //   fps30=1                         30 fps lock: a frame every other vblank (also on the start screen,
 //                                   and L + R + SQUARE in game)
+//   starthold=0                     Vita: START as it is pressed, and no "submit" on holding it
+//                                   (platform_vita.c)
 // Debug builds only (dev, profiling and desktop builds; PKR_DEBUG in CMakeLists.txt):
 //   url=http://192.168.1.10:8000/   load the game from another server (testing)
 //   frames=600                      quit after N frames
@@ -1116,6 +1118,8 @@ static void load_config_file(void) {
 #endif
         } else if (!strcmp(k, "fps30")) {
             g_cfg.fps30 = atoi(v) != 0;
+        } else if (!strcmp(k, "starthold")) {
+            g_cfg.no_start_hold = atoi(v) == 0;
         } else if (!strcmp(k, "fatal_wait")) {
             g_cfg.fatal_wait = atoi(v);
         } else if (!strcmp(k, "osk")) {

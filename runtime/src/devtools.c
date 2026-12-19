@@ -31,7 +31,10 @@
 #include "../updater/promoter.h"
 #endif
 
-#define DEV_BUILDS_URL "https://github.com/krappaU/pokerogue-vita/releases/download/dev-build/build.json"
+#ifndef PKR_REPO
+#define PKR_REPO "krappaU/pokerogue-vita"
+#endif
+#define DEV_BUILDS_URL "https://github.com/" PKR_REPO "/releases/download/dev-build/build.json"
 
 #ifdef __vita__
 static const char *const app_dir = "ux0:app/" PKR_TITLE_ID;
