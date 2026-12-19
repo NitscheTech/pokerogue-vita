@@ -283,23 +283,28 @@ int plat_gamepads(plat_gamepad *out, int max) {
     bool speed_up = lr && (b & SCE_CTRL_UP), slow_down = lr && (b & SCE_CTRL_DOWN);
     if (lr) b &= ~(SCE_CTRL_SELECT | SCE_CTRL_SQUARE | SCE_CTRL_START | SCE_CTRL_TRIANGLE | SCE_CTRL_UP | SCE_CTRL_DOWN);
     for (int i = 0; i < 17; i++) p->buttons[i] = (b & map[i]) ? 1.0f : 0.0f;
-    p->buttons[10] = speed_up ? 1.0f : 0.0f;
-    p->buttons[11] = slow_down ? 1.0f : 0.0f;
+    if (speed_up) p->buttons[10] = 1.0f; // (or the real L3 / R3 of a controller on a PS TV)
+    if (slow_down) p->buttons[11] = 1.0f;
     // The game's "submit" (button 17, the DualShock touchpad click: start the run in starter select,
     // send a form) has no button either: START held for 0.45 s. So that holding it doesn't open the
-    // menu first, a short press reaches the game when START is released, as a press of 120 ms (long
-    // enough to be seen by a frame's poll at the game's slowest steady rates). starthold=0: off.
+    // menu first, a short press reaches the game when START is released, as a press of 120 ms and
+    // of at least 8 readings: a frame that takes longer than that (a save, a shader build) would
+    // otherwise never see it. starthold=0: off.
     // Called more than once a frame with the same reading: the edges below are only seen once.
     if (!g_cfg.no_start_hold) {
         static bool was_down, held;
         static double down_at, tap_until;
+        static int tap_reads;
         bool down = b & SCE_CTRL_START;
         double now = host_now_ms();
         if (down && !was_down) down_at = now, held = false;
         if (down && now - down_at >= 450) held = true;
-        if (!down && was_down && !held) tap_until = now + 120;
+        if (!down && was_down && !held) tap_until = now + 120, tap_reads = 8;
+        if (down) tap_reads = 0, tap_until = 0;
         was_down = down;
-        p->buttons[9] = !down && now < tap_until ? 1.0f : 0.0f;
+        bool tap = !down && (now < tap_until || tap_reads > 0);
+        if (tap_reads > 0) tap_reads--;
+        p->buttons[9] = tap ? 1.0f : 0.0f;
         p->buttons[17] = down && held ? 1.0f : 0.0f;
     }
     // L2 and R2 (the game: cycle gender / ability in starter select): a touch on the upper half of

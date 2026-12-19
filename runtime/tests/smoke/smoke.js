@@ -1174,6 +1174,52 @@ async function run() {
     }
   });
 
+  // ------------------------------------------------------------ D-pad cursor for the game's windows (js/modal_nav.js)
+  await check("modal_nav: D-pad over a form's fields and buttons, cross, circle, keyboard closed", async () => {
+    const rt = globalThis.__rt;
+    if (!rt.modalNav || typeof rt.onFormTextDone !== "function") return "js/modal_nav.js not loaded";
+    // Stand-ins with the members of the game's FormModalUiHandler that modal_nav.js goes by.
+    const calls = [];
+    const obj = (name) => ({ name, visible: true, alpha: 1, tint: 0xffffff, setTint(t) { this.tint = t; }, clearTint() { this.tint = 0xffffff; } });
+    const modalContainer = obj("modal");
+    const field = (name) => {
+      const box = obj(name + " box"); box.parentContainer = modalContainer; box.list = [obj(name + " bg")];
+      return { box, input: { node: { name }, setFocus() { calls.push("focus " + name); } } };
+    };
+    const button = (name) => { const bg = obj(name); bg.parentContainer = modalContainer; bg.emit = (ev) => calls.push(ev + " " + name); return bg; };
+    const user = field("user"), pass = field("pass"), ok = button("ok"), back = button("back");
+    const h = {
+      active: true, modalContainer, inputs: [user.input, pass.input], inputContainers: [user.box, pass.box], buttonBgs: [ok, back],
+      processInput(b) { calls.push("game " + b); return false; }, cancelAction() { calls.push("cancel"); },
+    };
+    let handler = h;
+    const battle = { ui: { getHandler: () => handler, overlayActive: false }, tweens: { getTweensOf: () => [] } };
+    const saved = rt.renderer;
+    rt.renderer = { game: { scene: { getScene: (k) => (k === "battle" ? battle : null), scenes: [] } } };
+    try {
+      await nextFrame(); await nextFrame();
+      const st = rt.modalNav.states.get(h);
+      if (!st) return "the window was not picked up";
+      const tinted = () => [user.box.list[0], pass.box.list[0], ok, back].filter((o) => o.tint !== 0xffffff).map((o) => o.name);
+      eq(tinted(), ["user bg"], "cursor at the start");
+      eq(h.processInput(1), true, "DOWN is taken"); eq(tinted(), ["pass bg"], "after DOWN");
+      h.processInput(0); h.processInput(0); eq(tinted(), ["back"], "UP wraps to the last button");
+      h.processInput(3); eq(tinted(), ["user bg"], "RIGHT wraps to the first field");
+      h.processInput(5); eq(calls, ["focus user"], "CROSS on a field");
+      rt.onFormTextDone(user.input.node, pass.input.node, true); eq(tinted(), ["pass bg"], "keyboard closed, password next");
+      rt.onFormTextDone(pass.input.node, null, true); eq(tinted(), ["ok"], "after the last field: the first button");
+      h.processInput(5); eq(calls, ["focus user", "pointerdown ok"], "CROSS on a button");
+      rt.onFormTextDone(pass.input.node, null, false); eq(tinted(), ["pass bg"], "keyboard cancelled: back on its field");
+      h.processInput(6); eq(calls.slice(2), ["cancel"], "CIRCLE");
+      eq(h.processInput(4), false, "submit is the game's"); eq(calls.slice(3), ["game 4"], "submit reached the game");
+      back.visible = false; h.processInput(0); eq(tinted(), ["user bg"], "a hidden button is skipped");
+      battle.ui.overlayActive = true; h.processInput(1); eq(calls.slice(4), ["game 1"], "behind an overlay the game gets the button");
+      battle.ui.overlayActive = false;
+      handler = { active: true }; await nextFrame(); await nextFrame();
+      eq(tinted(), [], "tint removed when the window closes");
+    } finally { rt.renderer = saved; }
+  });
+
   // ------------------------------------------------------------ connection lost (last: it leaves its dialog open)
   await check("net: a save request without a connection waits behind the retry dialog", async () => {
     const ctrl = new AbortController();

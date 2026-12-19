@@ -2608,9 +2608,9 @@ The other three fixes for log322's black first battle frame:
   fix, none after removal, and draws the same pixels.
 
 ### Windows by D-pad, the speed buttons and submit (runtime 1.2.6, 2026-12-19; fork)
-Not yet run on the console or in the desktop runtime: written without a build environment, checked
-with `node --check` and a mock of the game's handler objects. CI's builds and tests are the first
-real check; the console is the second.
+Not yet run on the console. Written without a build environment; first built 2026-12-19 (Vita and
+desktop, no compile errors). tests/smoke has a check of js/modal_nav.js against stand-ins with the
+handler's members (all 52 checks pass on the desktop); against the real game's windows it is untested.
 - js/modal_nav.js: a D-pad cursor for the game's modal windows with buttons (login or register,
   login, registration, change password, rename, notices), after pokerogue-nx's
   runtime/js/modal-controls.js. UP/DOWN/LEFT/RIGHT move over the visible fields and buttons (tinted),
@@ -2623,7 +2623,9 @@ real check; the console is the second.
   the touchpad click (button 17), none of which the Vita has. UP / DOWN while holding L + R are L3 /
   R3 (the D-pad press is kept from the game; L and R alone do nothing in a battle). START held for
   0.45 s is submit; so that the menu doesn't open first, a short press now reaches the game when
-  START is released (as a 120 ms press). `starthold=0` in config.txt gives START as before. L + R +
+  START is released (as a press of 120 ms and at least 8 readings, so that a frame longer than
+  120 ms can't miss it). `starthold=0` in config.txt gives START as before. A controller's real
+  L3 / R3 (PS TV) still work. L + R +
   CROSS was not used for submit: in starter select L and R cycle form and shiny on the way.
 - Dev builds made by a fork's CI read the fork's dev-build release (PKR_REPO from
   GITHUB_REPOSITORY; devtools.c), so a fork updates itself without `devbuilds=` on the console.
