@@ -2606,3 +2606,47 @@ The other three fixes for log322's black first battle frame:
   4e133e22). Desktop bot, 5 minutes: 0 leftover textures (was 9), 4 made and 4 deleted.
   tests/phaser4 (27 checks): a new DynamicTexture leaves 2 textures with Phaser's code, 1 with the
   fix, none after removal, and draws the same pixels.
+
+### The game moved to Phaser 4.3.0: fast paths ported (log329-332, runtime 1.2.6, 2026-12-19)
+- log329-332 (1.2.5): the game updated on 2026-12-19 to Phaser 4.3.0, with a new bundler (new
+  chunk names: common-C01eqWzQ, battle-scene-CezrKA0-, loading-scene-w--WK1vP). Phaser functions
+  changed under 11 of the 14 fastpath4 groups, so they left Phaser's own code in place (only tweens and
+  emit stayed). Gamefix rules not applied: six old Phaser 3 pipeline rules (see below) plus the
+  item list and music rules. JS per battle frame went from ~28 ms to 90-100 ms (~10 fps).
+- Phaser 4.3.0 from npm has the same changed functions and shapes as the game's bundle, except
+  Camera.preRender (c01bd2a6 in npm, 47513e86 in the game; both accepted). tests/ now fetch 4.3.0.
+- Ported (tests/phaser4 compares the GL calls with each group on and off, 27 checks;
+  probe_verify_gl4 identical, 189 calls):
+  - uniforms: 4.3's _processUniformRequest stores each value in the typed array first and compares
+    the stored value with the previous one, so a float that loses precision when stored no longer
+    counts as changed. bind clears the requests by starting the Map again with an empty object.
+    Both are now done in C the same way.
+  - sprites: SubmitterQuad.run calls a new batchQuad, which writes the same vertices as batch, so
+    the native path is unchanged. Containers: a child with no blend mode of its own (a nested
+    container) now goes back to the container's base context. Bitmap texts: characters are
+    rounded with willRoundVertices, and they get the text's secondary tint.
+  - draws (texture units reuse a state object; the same GL calls), updates, covers, setup and
+    inputList (queueForInsertion first takes the object out of the pending removals): new shapes,
+    and the new code mirrored where it changed.
+  - Retired on 4.3, because Phaser now does the same work itself (they still install on 4.2.1):
+    - batches: BatchHandlerQuad keeps the additions for each texture count, and ProgramManager
+      remembers its last configuration;
+    - animListeners: the manager's _animationStates set;
+    - dynTexture: DynamicTexture deletes the source's first texture;
+    - 8d: Container.removeHandler now removes onChildDestroyed.
+- Shaders: 4.3's GetTexture rounds outTexDatum into texId itself, so the "texture pick"
+  rewrite now also matches that form (STANDARD: texture pick (3)/(4) on the live game again).
+- gamefix:
+  - "item list cursor without a rebuild" has a second form for the new code (no result
+    variable). Rules with the same name are alternatives: applying either one is enough.
+  - "music loaded without AudioDecoder" was removed: the game's loadBgm now queues the file
+    and starts the loader itself. Its js/audio.js helper and smoke check were removed with it.
+  - The six FieldSpritePipeline/sprite-pipeline rules are for the Phaser 3 game (the offline
+    game). The Phaser 4 game's SpriteSubmitter keeps its palettes itself (a WeakMap per palette,
+    a Map per variant). They now use markers that only the Phaser 3 code has, and a rule warns
+    only when its own marker is in the chunk, so the Phaser 4 game no longer gets warnings about
+    them.
+- Live game, desktop (2026-12-19), at the title: "[fastpath4] ready: uniforms, sprites, draws,
+  tweens, covers, emit, inputList | trimmed quads", plus updates, setup and texts installed for
+  good, and no gamefix warnings. Battle timing wasn't measured on desktop, since the live game
+  needs an account: the console's next log will show it.

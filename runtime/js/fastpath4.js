@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Faster rendering paths for Phaser 4 (written against 4.2.1, the game's since 2026-12) under QuickJS.
+// Faster rendering paths for Phaser 4 under QuickJS (written against 4.2.1, the game's since 2026-12;
+// ported to 4.3.0, the game's since 2026-12-19: 1.2.6).
 // Each replaces a Phaser function with one that makes the same GL calls with the same data
 // (tests/phaser4 records the GL calls with each on and off and compares them), and is installed only
 // while Phaser's function still has the code it was written against: the property names it uses, in
@@ -11,11 +12,12 @@
 //    up to 32 colours among them), and Phaser compares them value by value in JS: 15% of a battle
 //    frame's JS on the Vita (runtime 1.1.10, log287). ProgramManager.applyUniforms with it.
 // 2. Images, sprites, texts, containers and nine-slices in C (see below).
-// 3. Batch flushes: the texture count and the program lookup remembered (1.1.13).
+// 3. Batch flushes: the texture count and the program lookup remembered (1.1.13; Phaser 4.3 does it itself).
 // 4. The update list: only sprites with a playing animation visited (Phaser 3.90's fast path 3).
 // 5. Draws: WebGLRenderer.drawElements (GL state, program, VAO, texture units) in C (1.1.15).
 // 6. Texts: drawn and uploaded when rendered, not at each change (Phaser 3.90's fast path 4, 1.1.22).
-// 7. Animation removal listeners: a sprite's AnimationState in a set, not the manager's list (1.1.22).
+// 7. Animation removal listeners: a sprite's AnimationState in a set, not the manager's list (1.1.22;
+//    Phaser 4.3 does it itself).
 // 8. Object setup: canvas pool, display list and container membership, array removal, text styles (1.1.23).
 // 9. Tweens: the common case of Tween.update and TweenData.update in C (Phaser 3.90's fast path 19, 1.2.1).
 // 10. Covered objects: what a full-screen menu hides isn't drawn (Phaser 3.90's fast path 20, 1.2.2).
@@ -23,7 +25,7 @@
 // 12. EventEmitter.emit in C (Phaser 3.90's fast path 17, 1.2.2).
 // 13. The input plugin's object list kept with sets (Phaser 3.90's fast path 21, 1.2.2).
 // 14. A new DynamicTexture's first GPU texture deleted when its drawing context's replaces it
-//     (Phaser 4.2.1 leaks it: the game's mask filters lost ~2 MB on the console each, 1.2.5).
+//     (Phaser 4.2.1 leaks it: the game's mask filters lost ~2 MB on the console each, 1.2.5; 4.3 deletes it).
 //
 // localStorage PKR_FASTPATH=0 turns all of them off (as for Phaser 3), PKR_FP4_<name>=0 one of them.
 (function (g) {
@@ -66,11 +68,9 @@
     const processRequest = WPW._processUniformRequest, wpwSetUniform = WPW.setUniform;
     const bindJS = WPW.bind, applyJS = PMP.applyUniforms;
     const bind = function bind() {
-      const req = this.uniformRequests;
-      if (this._processUniformRequest !== processRequest || req.each !== MapP.each) return bindJS.call(this);
+      if (this._processUniformRequest !== processRequest) return bindJS.call(this);
       this.renderer.glWrapper.updateBindingsProgram(this.glState);
-      N.p4BindUniforms(this, req.entries, this.renderer.gl, this.renderer.shaderSetters.constants);
-      req.size = 0;
+      N.p4BindUniforms(this, this.uniformRequests, this.renderer.gl, this.renderer.shaderSetters.constants);
     };
     const applyUniforms = function applyUniforms(program) {
       const req = program.uniformRequests;
@@ -78,9 +78,9 @@
       req.size = N.p4ApplyUniforms(this.uniforms, req.entries, req.size);
     };
     offer("uniforms", [
-      [bindJS, "f34c37f9", "WebGLProgramWrapper.bind"], [processRequest, "68eee205", "WebGLProgramWrapper._processUniformRequest"],
+      [bindJS, "d1201914", "WebGLProgramWrapper.bind"], [processRequest, "68eee205", "WebGLProgramWrapper._processUniformRequest"],
       [wpwSetUniform, "c10efb3", "WebGLProgramWrapper.setUniform"], [applyJS, "26ac88e8", "ProgramManager.applyUniforms"],
-      [MapP.each, "82392df7", "Map.each"], [MapP.set, "36180364", "Map.set"], [MapP.has, "19b802a2", "Map.has"], [MapP.clear, "fb63b408", "Map.clear"],
+      [MapP.set, "36180364", "Map.set"], [MapP.has, "19b802a2", "Map.has"], [MapP.clear, "fb63b408", "Map.clear"],
     ], [[WPW, "bind", bind], [PMP, "applyUniforms", applyUniforms]]);
     fastBind = bind;
   }
@@ -494,19 +494,19 @@
     // (getTintAppendFloatAlpha has no property names to check: its result is checked instead.)
     const tintOk = W.Utils.getTintAppendFloatAlpha(0x123456, 0.5) === 0x7f123456;
     const checks = [
-      [SQ.run, "7ceab4a5", "SubmitterQuad.run"], [SQ.setRenderOptions, "852287c7", "SubmitterQuad.setRenderOptions"],
+      [SQ.run, "b3e62f48", "SubmitterQuad.run"], [SQ.setRenderOptions, "852287c7", "SubmitterQuad.setRenderOptions"],
       [BHQ.batch, "2361106a", "BatchHandlerQuad.batch"], [BHQ.updateRenderOptions, "c153660d", "BatchHandlerQuad.updateRenderOptions"],
       [BHQ.batchTextures, "da8a83d8", "BatchHandlerQuad.batchTextures"], [fns.texRun, "fbc5bf18", "TexturerImage.run"],
       [fns.trRun, "9235e69c", "TransformerImage.run"], [RNP.onRunBegin, "811c9dc5", "RenderNode.onRunBegin"], [RNP.onRunEnd, "811c9dc5", "RenderNode.onRunEnd"],
       [GOP.willRender, "af765324", "GameObject.willRender"], [GOP.willRoundVertices, "7d267a06", "GameObject.willRoundVertices"],
       [CamP.getViewMatrix, "6d2c7fd8", "Camera.getViewMatrix"], [BaseCamP.addToRenderList, "1cf57af1", "BaseCamera.addToRenderList"],
       [fns.spriteRender, "3d495fa9", "SpriteWebGLRenderer"], [fns.imageRender, "3d495fa9", "ImageWebGLRenderer"], [fns.textRender, "7f26556a", "TextWebGLRenderer"],
-      [fns.containerJS, "21ad0f71", "ContainerWebGLRenderer"], [fns.renderStep, "8462466d", "RenderSteps.renderWebGLStep"],
+      [fns.containerJS, "a29b400e", "ContainerWebGLRenderer"], [fns.renderStep, "8462466d", "RenderSteps.renderWebGLStep"],
       [C.Alpha.setAlpha, "5fafc27b", "Alpha.setAlpha"], [cornerGets[0], "e7f8b95a", "Alpha.alphaTopLeft"],
       [C.ScrollFactor.setScrollFactor, "cd8a8a52", "ScrollFactor.setScrollFactor"],
       [AS.setAlpha, "1c6d7117", "AlphaSingle.setAlpha"], [AS.alpha.set, "bf1acdd6", "AlphaSingle.alpha"], [AS.alpha.get, "d8816112", "AlphaSingle.alpha get"],
       [ctSetScrollFactor, "2c57683c", "Container.setScrollFactor"],
-      [fns.nineJS, "477716f7", "NineSliceWebGLRenderer"], [fns.btJS, "460ee7bb", "BitmapTextWebGLRenderer"],
+      [fns.nineJS, "477716f7", "NineSliceWebGLRenderer"], [fns.btJS, "65565fca", "BitmapTextWebGLRenderer"],
       [GO.GetCalcMatrix, "d88b99f5", "GetCalcMatrix"], [TM.copyFrom, "9186664b", "TransformMatrix.copyFrom"], [tintOk ? W.Utils.getTintAppendFloatAlpha : null, "811c9dc5", "Utils.getTintAppendFloatAlpha"],
       [TM.copyWithScrollFactorFrom, "422a589f", "TransformMatrix.copyWithScrollFactorFrom"], [TM.multiply, "2b86ece6", "TransformMatrix.multiply"],
       [TM.applyITRS, "e28ec83f", "TransformMatrix.applyITRS"], [TM.setQuad, "97d88441", "TransformMatrix.setQuad"],
@@ -544,7 +544,11 @@
   const SPF = W.ShaderProgramFactory && W.ShaderProgramFactory.prototype, Makers = W.ShaderAdditionMakers || {};
   const PM_CHANGES = ["addAddition", "removeAddition", "replaceAddition", "addFeature", "removeFeature", "clearFeatures",
     "setBaseShader", "resetCurrentConfig"];
-  if (SPF && PM_CHANGES.every((m) => typeof PMP[m] === "function")) {
+  //    Phaser 4.3 does this itself (BatchHandlerQuad keeps the additions for each count and looks
+  //    a program up only when the count changes; ProgramManager remembers its last configuration).
+  const ownCache = String(PMP.getCurrentProgramSuite).includes("_lastSuite");
+  if (ownCache) N.log("[fastpath4] batches: not needed, Phaser remembers programs itself");
+  if (SPF && !ownCache && PM_CHANGES.every((m) => typeof PMP[m] === "function")) {
     const ftcJS = BHQ.finalizeTextureCount, suiteJS = PMP.getCurrentProgramSuite, byTag = PMP.getAdditionsByTag;
     const replace = PMP.replaceAddition, getKey = SPF.getKey;
     let ver = 0; // change counts, unique across program managers
@@ -675,7 +679,7 @@
     const before = groups.length;
     offer("updates", [
       [ULP.sceneUpdate, "65c590ce", "UpdateList.sceneUpdate"], [GO.Sprite.prototype.preUpdate, "2550e058", "Sprite.preUpdate"],
-      [ASP.update, "dfb7a30c", "AnimationState.update"], [ASP.destroy, "5f55fb5f", "AnimationState.destroy"],
+      [ASP.update, "dfb7a30c", "AnimationState.update"], [ASP.destroy, "4f005953", "AnimationState.destroy"],
       [PQ.update, "c7afd75b", "ProcessQueue.update"], [PQ.add, "b3d33126", "ProcessQueue.add"], [PQ.remove, "5587fb5f", "ProcessQueue.remove"],
       [PQ.isPending, "ab6a6033", "ProcessQueue.isPending"], [PQ.isActive, "813e81ab", "ProcessQueue.isActive"],
       [PQ.isDestroying, "c45afba3", "ProcessQueue.isDestroying"],
@@ -806,9 +810,12 @@
   //    in AnimationState.destroy's removeListener). Here those listeners are a set behind one
   //    listener, which calls them in the order they were added, as the array did (the game itself
   //    never listens to the event). Installed for good.
+  //    Phaser 4.3 does this itself (the manager's _animationStates set).
   const AMP = P.Animations && P.Animations.AnimationManager && P.Animations.AnimationManager.prototype;
   const AEV = P.Animations && P.Animations.Events;
-  if (ASP && AMP && AEV && AEV.REMOVE_ANIMATION && !fpOff && !Object.prototype.hasOwnProperty.call(AMP, "_pkrStates")) {
+  const ownStates = !!aspDestroyJS && String(aspDestroyJS).includes("_animationStates");
+  if (ownStates) N.log("[fastpath4] animListeners: not needed, Phaser keeps its animation states in a set");
+  if (ASP && AMP && !ownStates && AEV && AEV.REMOVE_ANIMATION && !fpOff && !Object.prototype.hasOwnProperty.call(AMP, "_pkrStates")) {
     const before = groups.length;
     offer("animListeners", [
       [ASP.globalRemove, "220e60a9", "AnimationState.globalRemove"], [aspDestroyJS, "5f55fb5f", "AnimationState.destroy"],
@@ -868,7 +875,7 @@
       [DLP.addChildCallback, "a5ca7d48", "DisplayList.addChildCallback"], [DLP.removeChildCallback, "967fe634", "DisplayList.removeChildCallback"],
       [GOP.addToDisplayList, "582f16fa", "GameObject.addToDisplayList"], [GOP.removeFromDisplayList, "6529351", "GameObject.removeFromDisplayList"],
       [ContainerP.add, "7919f61f", "Container.add"], [ContainerP.addHandler, "9bdcb6c8", "Container.addHandler"],
-      [ContainerP.removeHandler, "1ddc47bd", "Container.removeHandler"],
+      [ContainerP.removeHandler, "1ddc47bd|f4e11ebf", "Container.removeHandler"],
       [AU.Remove, "cd7a8446", "Utils.Array.Remove"], [AU.RemoveAt, "6873079", "Utils.Array.RemoveAt"],
       [WRP.deleteTexture, "145eb061", "WebGLRenderer.deleteTexture"], [WRP.deleteFramebuffer, "133d0e65", "WebGLRenderer.deleteFramebuffer"],
       [WRP.deleteProgram, "edc6fb5e", "WebGLRenderer.deleteProgram"], [WRP.deleteBuffer, "dbb800b0", "WebGLRenderer.deleteBuffer"],
@@ -1068,11 +1075,14 @@
     //     icon after 16 minutes on the starter screen, each removal then copying them all). The
     //     listener addHandler made is taken off with the child. The stale ones only ever ran when the
     //     child was destroyed: onChildDestroyed once per stale listener, for a child no longer in the list.
+    //     Phaser 4.3 fixed it (its removeHandler takes off onChildDestroyed).
     const GOE = GO.Events, origRemoveHandler = ContainerP.removeHandler;
-    ContainerP.removeHandler = function (child) {
-      if (child && typeof child.off === "function") child.off(GOE.DESTROY, this.onChildDestroyed, this);
-      return origRemoveHandler.call(this, child);
-    };
+    if (!String(origRemoveHandler).includes("onChildDestroyed")) {
+      ContainerP.removeHandler = function (child) {
+        if (child && typeof child.off === "function") child.off(GOE.DESTROY, this.onChildDestroyed, this);
+        return origRemoveHandler.call(this, child);
+      };
+    }
 
     // 8e. Utils.Array.Remove / RemoveAt (Container.remove, Structs.List): Phaser shifts the rest of the
     //     array down in a JS loop (SpliceOne); native splice does the same shift in C. The renderer's
@@ -1252,7 +1262,7 @@
     const before = groups.length;
     offer("draws", [
       [drawJS, "edc280a8", "WebGLRenderer.drawElements"], [DCP.beginDraw, "fa5686c3", "DrawingContext.beginDraw"],
-      [TUP.bind, "3cf82539", "WebGLTextureUnitsWrapper.bind"], [TUP.bindUnits, "3fa38f63", "WebGLTextureUnitsWrapper.bindUnits"],
+      [TUP.bind, "8d8e0d95", "WebGLTextureUnitsWrapper.bind"], [TUP.bindUnits, "3fa38f63", "WebGLTextureUnitsWrapper.bindUnits"],
       [TUP.unbindTexture, "c2e09860", "WebGLTextureUnitsWrapper.unbindTexture"], [VAOP.bind, "13bbfd9f", "WebGLVAOWrapper.bind"],
       [GWP.update, "b9845244", "WebGLGlobalWrapper.update"],
       ...Object.keys(gwShapes).map((k) => [GWP[k], gwShapes[k], "WebGLGlobalWrapper." + k]),
@@ -1437,8 +1447,8 @@
       return renderJS.call(this, scene, children.slice(k), camera);
     };
     offer("covers", [
-      [renderJS, "724712b1", "WebGLRenderer.render"], [camNode.run, "aa1ef78b", "RenderNodes.Camera.run"],
-      [CamP.preRender, "11a537ba", "Camera.preRender"], [BaseCamP.addToRenderList, "1cf57af1", "BaseCamera.addToRenderList"],
+      [renderJS, "724712b1", "WebGLRenderer.render"], [camNode.run, "4e1d9788", "RenderNodes.Camera.run"],
+      [CamP.preRender, "c01bd2a6|47513e86", "Camera.preRender"], [BaseCamP.addToRenderList, "1cf57af1", "BaseCamera.addToRenderList"],
       [IPP.sortGameObjects, "bb42ca17", "InputPlugin.sortGameObjects"],
     ], [[RP, "render", render]]);
     rt.coverFind = (list, camera) => findCover(list, camera); // probes
@@ -1493,7 +1503,7 @@
   }
 
   // 12. eventemitter3's emit in C (Phaser 3.90's fast path 17; src/fastpath.c js_ee_emit, the same
-  //     calls in the same order). Phaser 4.2.1's emit is the same code; ~20 events per battle frame.
+  //     calls in the same order). Phaser 4.3's emit is the same code; ~20 events per battle frame.
   //     Only while events are stored under plain names (the native emit looks them up so).
   let EEP = P.Events && P.Events.EventEmitter && P.Events.EventEmitter.prototype;
   while (EEP && !Object.prototype.hasOwnProperty.call(EEP, "emit")) EEP = Object.getPrototypeOf(EEP);
@@ -1507,8 +1517,8 @@
     }
   }
 
-  // 13. The input plugin's object list (Phaser 3.90's fast path 21; Phaser 4.2.1's preUpdate and
-  //     queueForInsertion are the same code): an object made interactive is queued only if it isn't
+  // 13. The input plugin's object list (Phaser 3.90's fast path 21; Phaser 4.3's preUpdate is the
+  //     same code, its queueForInsertion first takes the object out of the pending removals): an object made interactive is queued only if it isn't
   //     in the pending list or the list, each checked with indexOf, and each one removed is found
   //     with indexOf and spliced out; the game's item bar remakes its ~46 interactive icons at every
   //     item change, over a list of hundreds (~250 ms on the Vita, log209). Here membership is kept
@@ -1529,6 +1539,9 @@
       return s;
     };
     const queueForInsertion = function queueForInsertion(child) {
+      // Phaser 4.3: one queued for removal this frame and made interactive again stays
+      const rm = this._pendingRemoval, at = rm.indexOf(child);
+      if (at > -1) rm.splice(at, 1);
       const s = sets(this);
       if (!s.pend.has(child) && !s.inList.has(child)) {
         this._pendingInsertion.push(child);
@@ -1562,7 +1575,7 @@
       s.pend = new Set(), s.pendArr = this._pendingInsertion, s.pendLen = 0;
     };
     offer("inputList", [
-      [IPL.preUpdate, "abdffa88", "InputPlugin.preUpdate"], [IPL.queueForInsertion, "16b94584", "InputPlugin.queueForInsertion"],
+      [IPL.preUpdate, "abdffa88", "InputPlugin.preUpdate"], [IPL.queueForInsertion, "d2dda261", "InputPlugin.queueForInsertion"],
     ], [[IPL, "preUpdate", preUpdate], [IPL, "queueForInsertion", queueForInsertion]]);
   }
 
@@ -1579,7 +1592,10 @@
   const DT = P.Textures && P.Textures.DynamicTexture;
   const dynStats = { made: 0, deleted: 0, mb: 0 };
   rt.dynTextureStats = dynStats; // tests
-  if (TS && DT && typeof TS.init === "function") {
+  //     Phaser 4.3 deletes it itself.
+  const ownDelete = !!DT && /deleteTexture\(\w+\.source\.glTexture\)/.test(String(DT));
+  if (ownDelete) N.log("[fastpath4] dynTexture: not needed, Phaser deletes the first texture itself");
+  if (TS && DT && !ownDelete && typeof TS.init === "function") {
     const origInit = TS.init;
     const init = function init(game) {
       origInit.call(this, game);

@@ -472,45 +472,6 @@ async function run() {
     eq(run(plain), "built, added at 0, |, destroyed, |, built, added at 0, |, same object first in the UI, destroyed, |, built, added at 0", "plain");
     eq(run(fixed), "|, |, |, built, added at 0, same object first in the UI, destroyed, |, built, added at 0", "rewritten");
   });
-  await check("gamefix: music loads without AudioDecoder", async () => {
-    if (typeof globalThis.__pkrLoadBgm !== "function") return "js/audio.js set no loader";
-    const fixed = await import("./assets/bgm-Pk7rTstG.js"); // a chunk: src/gamefix.c rewrites it
-    const text = await (await fetch("./assets/bgm-Pk7rTstG.js")).text();
-    const plain = new Function(text.replace(/export (function|class)/g, "$1") + "\nreturn { make };")();
-    const M = { Loader: { Events: { FILE_LOAD_ERROR: "loaderror" } } };
-    const make = (mod, missing) => {
-      const log = [], handlers = {};
-      class Base {
-        constructor() {
-          const store = () => { const m = new Map(); return { exists: (k) => m.has(k), get: (k) => m.get(k), add: (k, v) => m.set(k, v), remove: (k) => m.delete(k) }; };
-          this.cache = { audio: store(), binary: store() };
-          this.sound = { context: new AudioContext() };
-          // The loader as the game leaves it: nothing queued, so start() completes no audio file.
-          this.load = { once: (ev, f) => (handlers[ev] = f), on: (ev, f) => (handlers[ev] = f), off: () => {}, start: () => log.push("start") };
-        }
-        async loadBgmBytes(key) { // the game's: a load error rejects
-          log.push("bytes " + key);
-          await sleep(10); // as the loader reports an error: later
-          if (missing) throw Error("Failed to load BGM bytes: " + key);
-          this.cache.binary.add(key, true);
-          return makeWav();
-        }
-      }
-      return { scene: new (mod.make(M, Base))(), log };
-    };
-    const settled = (p) => Promise.race([p.then(() => "resolved", (e) => "rejected: " + e.message), sleep(1000).then(() => "pending")]);
-    const p = make(plain, false);
-    eq(await settled(p.scene.loadBgm("heal")), "pending", "plain");
-    const f = make(fixed, false);
-    eq(await settled(f.scene.loadBgm("heal")), "resolved", "rewritten");
-    const buf = f.scene.cache.audio.get("heal");
-    if (!buf || Math.abs(buf.duration - 0.1) > 0.01) return "not decoded into the audio cache: " + (buf && buf.duration);
-    if (f.scene.cache.binary.exists("heal")) return "bytes kept";
-    eq(await settled(f.scene.loadBgm("heal")), "resolved", "again");
-    eq(f.log.join(", "), "bytes heal", "loads"); // the second call: from the cache
-    const m = make(fixed, true);
-    eq(await settled(m.scene.loadBgm("gone")), "rejected: Failed to load BGM bytes: gone", "missing");
-  });
   await check("gamefix: the enemy's move choice keeps answers and speeds within one choice, same result", async () => {
     const fixed = await import("./assets/ai-Pk7rTst9.js"); // a chunk: src/gamefix.c rewrites it
     const text = await (await fetch("./assets/ai-Pk7rTst9.js")).text();
@@ -682,11 +643,11 @@ async function run() {
   await check("gamefix: the item transfer list rebuilds only when a quantity changes", async () => {
     const fixed = await import("./assets/party-Pk7rTst3.js"); // a chunk: src/gamefix.c rewrites it
     const text = await (await fetch("./assets/party-Pk7rTst3.js")).text();
-    const plain = new Function(text.replace(/export (function|class)/g, "$1") + "\nreturn { makeParty };")();
+    const plain = new Function(text.replace(/export (function|class)/g, "$1") + "\nreturn { makeParty, makeParty2 };")();
     const X = { MODIFIER_TRANSFER: 7, CHECK: 3 };
     // up/down presses with left/right quantity changes in between, on items and on cancel (4e3)
-    const run = (mod, mode) => {
-      const Party = mod.makeParty(X);
+    const run = (mod, mode, make) => {
+      const Party = mod[make](X);
       const ui = new Party();
       Object.assign(ui, { partyUiMode: mode, options: [0, 1, 2, 3, 4e3], optionsCursor: 0,
         transferQuantities: [3, 1, 5, 2], transferQuantitiesMax: [3, 4, 5, 2], rebuilds: 0, window: "" });
@@ -701,11 +662,13 @@ async function run() {
       }
       return { out: out.join(" "), rebuilds: ui.rebuilds };
     };
-    for (const mode of [X.MODIFIER_TRANSFER, X.CHECK]) {
-      const f = run(fixed, mode), p = run(plain, mode);
-      eq(f.out, p.out, "transfer list " + mode);
-      const want = mode === X.MODIFIER_TRANSFER ? 6 : 3; // first build + 2 left/right changes (+ 3 resets to the maximum)
-      if (f.rebuilds !== want) return "transfer list: " + f.rebuilds + " rebuilds, want " + want + " (plain " + p.rebuilds + ")";
+    for (const make of ["makeParty", "makeParty2"]) {
+      for (const mode of [X.MODIFIER_TRANSFER, X.CHECK]) {
+        const f = run(fixed, mode, make), p = run(plain, mode, make);
+        eq(f.out, p.out, make + ": transfer list " + mode);
+        const want = mode === X.MODIFIER_TRANSFER ? 6 : 3; // first build + 2 left/right changes (+ 3 resets to the maximum)
+        if (f.rebuilds !== want) return make + ": transfer list: " + f.rebuilds + " rebuilds, want " + want + " (plain " + p.rebuilds + ")";
+      }
     }
   });
   await check("net: Blob, object URLs and FileReader", async () => {

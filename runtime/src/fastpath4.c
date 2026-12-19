@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Native fast paths for Phaser 4 (js/fastpath4.js installs them after checking Phaser's code).
-// Each mirrors a Phaser 4.2.1 function step for step, so the GL calls and vertex data stay the same
+// Each mirrors a Phaser 4.3.0 function step for step (4.2.1 before 1.2.6), so the GL calls and vertex data stay the same
 // (tests/phaser4 compares them, call by call, with Phaser's own code).
 
 #include <math.h>
@@ -44,16 +44,6 @@ static bool is_different(JSContext *ctx, JSValueConst a, JSValueConst b) {
     if (JS_IsStrictEqual(ctx, a, b)) return false;
     return !(nan_or_undef(a) && nan_or_undef(b));
 }
-// The same with a number read from a typed array as a.
-static bool is_different_num(double a, JSValueConst b) {
-    double d;
-    if (is_num(b, &d)) {
-        if (a == d) return false;
-        return !(isnan(a) && isnan(d));
-    }
-    return !(isnan(a) && JS_IsUndefined(b));
-}
-
 // A Float32Array's or Int32Array's elements (kind 1 / 2), else NULL (kind 0).
 static void *typed(JSContext *ctx, JSValueConst v, int *kind, uint32_t *len) {
     *kind = 0;
@@ -117,19 +107,22 @@ static int process_request(JSContext *ctx, JSValueConst pw, JSValueConst glu, JS
                     b = JS_GetPropertyUint32(ctx, value, i);
                     if (JS_IsException(b)) goto done;
                 }
-                if (is_different_num(a, b)) {
-                    different = true;
-                    if (kind == 1) {
-                        double d;
-                        if (JS_ToFloat64(ctx, &d, b)) { JS_FreeValue(ctx, b); goto done; }
-                        ((float *)p)[i] = (float)d;
-                    } else {
-                        int32_t k;
-                        if (JS_ToInt32(ctx, &k, b)) { JS_FreeValue(ctx, b); goto done; }
-                        ((int32_t *)p)[i] = k;
-                    }
+                // Phaser 4.3: store first, then compare the stored value with the previous one
+                // (a float that loses precision when stored then counts as unchanged).
+                double stored;
+                if (kind == 1) {
+                    double d;
+                    if (JS_ToFloat64(ctx, &d, b)) { JS_FreeValue(ctx, b); goto done; }
+                    ((float *)p)[i] = (float)d;
+                    stored = ((float *)p)[i];
+                } else {
+                    int32_t k;
+                    if (JS_ToInt32(ctx, &k, b)) { JS_FreeValue(ctx, b); goto done; }
+                    ((int32_t *)p)[i] = k;
+                    stored = k;
                 }
                 JS_FreeValue(ctx, b);
+                if (a != stored && !(isnan(a) && isnan(stored))) different = true;
             }
         } else {
             int64_t n64;
@@ -137,12 +130,13 @@ static int process_request(JSContext *ctx, JSValueConst pw, JSValueConst glu, JS
             for (int64_t i = 0; i < n64; i++) {
                 JSValue a = JS_GetPropertyInt64(ctx, uv, i), b = JS_GetPropertyInt64(ctx, value, i);
                 if (JS_IsException(a) || JS_IsException(b)) { JS_FreeValue(ctx, a); JS_FreeValue(ctx, b); goto done; }
-                bool d = is_different(ctx, a, b);
+                if (JS_SetPropertyInt64(ctx, uv, i, JS_DupValue(ctx, b)) < 0) { JS_FreeValue(ctx, a); JS_FreeValue(ctx, b); goto done; }
+                JS_FreeValue(ctx, b);
+                b = JS_GetPropertyInt64(ctx, uv, i); // the stored value
+                if (JS_IsException(b)) { JS_FreeValue(ctx, a); goto done; }
+                if (is_different(ctx, a, b)) different = true;
                 JS_FreeValue(ctx, a);
-                if (d) {
-                    different = true;
-                    if (JS_SetPropertyInt64(ctx, uv, i, b) < 0) goto done;
-                } else JS_FreeValue(ctx, b);
+                JS_FreeValue(ctx, b);
             }
         }
         if (!different) { rc = 0; goto done; }
@@ -208,22 +202,35 @@ done:
     return rc;
 }
 
-// p4BindUniforms(programWrapper, requests, gl, constants): the request loop of
-// WebGLProgramWrapper.bind (requests: its uniformRequests Map's entries, processed in for-in order,
-// then deleted as Map.clear does; JS sets the Map's size to 0).
+// p4BindUniforms(programWrapper, uniformRequests, gl, constants): the request part of Phaser 4.3's
+// WebGLProgramWrapper.bind: when the Map holds requests, each of its entries in for-in order, then
+// the Map starts again with an empty object.
 static JSValue js_p4_bind_uniforms(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     if (argc < 4) return JS_ThrowTypeError(ctx, "p4BindUniforms: 4 arguments");
     u_setup(ctx);
-    JSValueConst pw = argv[0], req = argv[1], gl = argv[2], constants = argv[3];
+    JSValueConst pw = argv[0], map = argv[1], gl = argv[2], constants = argv[3];
+    JSValue sz = JS_GetProperty(ctx, map, UA[U_size]);
+    if (JS_IsException(sz)) return JS_EXCEPTION;
+    double size;
+    int bad = JS_ToFloat64(ctx, &size, sz); // uniformRequests.size > 0
+    JS_FreeValue(ctx, sz);
+    if (bad) return JS_EXCEPTION;
+    if (!(size > 0)) return JS_UNDEFINED;
+    JSValue req = JS_GetProperty(ctx, map, UA[U_entries]);
+    if (JS_IsException(req)) return JS_EXCEPTION;
     JSValue gu = JS_GetProperty(ctx, pw, UA[U_glUniforms]);
-    if (JS_IsException(gu)) return JS_EXCEPTION;
+    if (JS_IsException(gu)) { JS_FreeValue(ctx, req); return JS_EXCEPTION; }
     JSValue glu = JS_GetProperty(ctx, gu, UA[U_entries]);
     JS_FreeValue(ctx, gu);
-    if (JS_IsException(glu)) return JS_EXCEPTION;
+    if (JS_IsException(glu)) { JS_FreeValue(ctx, req); return JS_EXCEPTION; }
     JSPropertyEnum *tab;
     uint32_t n;
-    if (JS_GetOwnPropertyNames(ctx, &tab, &n, req, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY)) { JS_FreeValue(ctx, glu); return JS_EXCEPTION; }
+    if (JS_GetOwnPropertyNames(ctx, &tab, &n, req, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY)) {
+        JS_FreeValue(ctx, glu);
+        JS_FreeValue(ctx, req);
+        return JS_EXCEPTION;
+    }
     int rc = 0;
     for (uint32_t i = 0; i < n && !rc; i++) {
         JSValue v = JS_GetProperty(ctx, req, tab[i].atom);
@@ -231,11 +238,13 @@ static JSValue js_p4_bind_uniforms(JSContext *ctx, JSValueConst this_val, int ar
         rc = process_request(ctx, pw, glu, tab[i].atom, v, gl, constants);
         JS_FreeValue(ctx, v);
     }
-    for (uint32_t i = 0; i < n && !rc; i++)
-        if (JS_DeleteProperty(ctx, req, tab[i].atom, 0) < 0) rc = -1;
     JS_FreePropertyEnum(ctx, tab, n);
     JS_FreeValue(ctx, glu);
-    return rc ? JS_EXCEPTION : JS_UNDEFINED;
+    JS_FreeValue(ctx, req);
+    if (rc) return JS_EXCEPTION;
+    if (JS_SetProperty(ctx, map, UA[U_entries], JS_NewObject(ctx)) < 0) return JS_EXCEPTION;
+    if (JS_SetProperty(ctx, map, UA[U_size], JS_NewInt32(ctx, 0)) < 0) return JS_EXCEPTION;
+    return JS_UNDEFINED;
 }
 
 // p4ApplyUniforms(uniforms, requestsMap): ProgramManager.applyUniforms(program) where
@@ -266,7 +275,7 @@ static JSValue js_p4_apply_uniforms(JSContext *ctx, JSValueConst this_val, int a
 // ---- Sprites, images and texts: SubmitterQuad.run with TexturerImage, TransformerImage and
 // BatchHandlerQuad.batch, and the container renderer that calls it ----
 //
-// Phaser 4.2.1's code, step for step: matrices are Float32Arrays (each store rounds to float32, each
+// Phaser 4.3.0's code, step for step: matrices are Float32Arrays (each store rounds to float32, each
 // expression is computed in doubles), Math.round is js_round, tints are Utils.getTintAppendFloatAlpha.
 // Anything not the default (a tinter node, a cropped frame, another texturer or transformer, lighting,
 // a batch handler of the game's own) is either handed to Phaser's own function or, for the game's
@@ -1303,13 +1312,15 @@ static JSValue js_p4_nine(JSContext *ctx, JSValueConst this_val, int argc, JSVal
 }
 
 // One character of a bitmap text: BatchChar(drawingContext, submitter, src, char, glyph, ox, oy,
-// calcMatrix, tint) with SubmitterQuad.run as submit() has it (the tint from the plain object Phaser
-// passes: no secondary tint). ro: the submitter's render options, set at the first character.
+// calcMatrix, tint, roundVertices) with SubmitterQuad.run as submit() has it (the tints from the plain
+// object Phaser passes; since 4.3 it has the text's secondary tint too). ro: the submitter's render
+// options, set at the first character.
 typedef struct {
     JSValueConst sub, src, dctx, bh, gltex;
     JSValue ro;     // owned; JS_UNDEFINED until the first character
     float cm[6];
     double dox, doy;
+    bool round;     // Phaser 4.3: willRoundVertices(camera, onlyTranslate)
 } bt_state;
 
 static int bt_char(JSContext *ctx, bt_state *b, JSValueConst ch, JSValueConst glyph, double ox, double oy, sub_out *s) {
@@ -1319,14 +1330,9 @@ static int bt_char(JSContext *ctx, bt_state *b, JSValueConst ch, JSValueConst gl
         gnum(ctx, glyph, A_v1, &s->v1)) return -1;
     double x = (cx - b->dox) + ox, y = (cy - b->doy) + oy, xw = x + cw, yh = y + chh;
     double a = b->cm[0], b2 = b->cm[1], c = b->cm[2], d = b->cm[3], e = b->cm[4], f = b->cm[5];
-    s->quad[0] = (float)(x * a + y * c + e);
-    s->quad[1] = (float)(x * b2 + y * d + f);
-    s->quad[2] = (float)(x * a + yh * c + e);
-    s->quad[3] = (float)(x * b2 + yh * d + f);
-    s->quad[4] = (float)(xw * a + yh * c + e);
-    s->quad[5] = (float)(xw * b2 + yh * d + f);
-    s->quad[6] = (float)(xw * a + y * c + e);
-    s->quad[7] = (float)(xw * b2 + y * d + f);
+    double q[8] = {x * a + y * c + e, x * b2 + y * d + f, x * a + yh * c + e, x * b2 + yh * d + f,
+                   xw * a + yh * c + e, xw * b2 + yh * d + f, xw * a + y * c + e, xw * b2 + y * d + f};
+    for (int k = 0; k < 8; k++) s->quad[k] = (float)(b->round ? js_round(q[k]) : q[k]);
     if (JS_IsUndefined(b->ro)) { // this.setRenderOptions(gameObject)
         b->ro = JS_GetProperty(ctx, b->sub, AT[A__renderOptions]);
         if (JS_IsException(b->ro)) { b->ro = JS_UNDEFINED; return -1; }
@@ -1359,6 +1365,7 @@ static int bitmap_text(JSContext *ctx, JSValueConst src, JSValueConst dctx, JSVa
     JSValue frame = JS_UNDEFINED, source = JS_UNDEFINED, gltex = JS_UNDEFINED, bounds = JS_UNDEFINED;
     JSValue chars = JS_UNDEFINED, colors = JS_UNDEFINED;
     bt_state b = {.ro = JS_UNDEFINED};
+    sub_out s1 = {.tint2 = {JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED}}, s2 = s1;
     sub = role_node(ctx, src, AT[A_Submitter]);
     if (JS_IsException(sub)) goto out;
     {
@@ -1398,13 +1405,24 @@ static int bitmap_text(JSContext *ctx, JSValueConst src, JSValueConst dctx, JSVa
     static const int tints[4] = {A_tintTopLeft, A_tintBottomLeft, A_tintTopRight, A_tintBottomRight};
     static const int alphas[4] = {A__alphaTL, A__alphaBL, A__alphaTR, A__alphaBR};
     double rgb[4], al[4];
-    sub_out s1 = {.tint2 = {JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED}}, s2 = s1;
     if (gnum(ctx, src, A_tintMode, &s1.tint_mode)) goto out;
     for (int k = 0; k < 4; k++) {
         if (gnum(ctx, src, tints[k], &rgb[k]) || gnum(ctx, src, alphas[k], &al[k])) goto out;
         if (m->on) al[k] = clamp01(al[k] * m->alpha);
     }
     bt_tints(rgb, al, 1, &s1);
+    static const int tints2[4] = {A_tint2TopLeft, A_tint2BottomLeft, A_tint2TopRight, A_tint2BottomRight};
+    for (int k = 0; k < 4; k++) { // the secondary tint (Phaser 4.3), for the shadow and coloured characters too
+        s1.tint2[k] = JS_GetProperty(ctx, src, AT[tints2[k]]);
+        if (JS_IsException(s1.tint2[k])) { s1.tint2[k] = JS_UNDEFINED; goto out; }
+        s2.tint2[k] = JS_DupValue(ctx, s1.tint2[k]);
+    }
+    {
+        bool only = b.cm[0] == 1 && b.cm[1] == 0 && b.cm[2] == 0 && b.cm[3] == 1;
+        int wr = will_round(ctx, src, camera, only);
+        if (wr < 0) goto out;
+        b.round = wr;
+    }
     bounds = call_m(ctx, src, A_getTextBounds, 1, (JSValueConst[]){JS_FALSE});
     if (JS_IsException(bounds)) goto out;
     chars = JS_GetProperty(ctx, bounds, AT[A_characters]);
@@ -1463,6 +1481,7 @@ static int bitmap_text(JSContext *ctx, JSValueConst src, JSValueConst dctx, JSVa
     st_bt++;
     rc = 1;
 out:
+    for (int k = 0; k < 4; k++) JS_FreeValue(ctx, s1.tint2[k]), JS_FreeValue(ctx, s2.tint2[k]);
     JS_FreeValue(ctx, b.ro);
     JS_FreeValue(ctx, colors);
     JS_FreeValue(ctx, chars);
@@ -1709,8 +1728,20 @@ static JSValue js_p4_container(JSContext *ctx, JSValueConst this_val, int argc, 
         JSValue a[4] = {JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED}, csx = JS_UNDEFINED, csy = JS_UNDEFINED;
         JSValue fsf = JS_UNDEFINED, fal = JS_UNDEFINED;
         if (!ct_blend) { // a child with another blend mode gets a context of its own
-            JSValue chbm = JS_GetProperty(ctx, child, AT[A_blendMode]), curbm = JS_GetProperty(ctx, cur, AT[A_blendMode]);
-            bool other = !JS_IsStrictEqual(ctx, chbm, curbm) && !JS_IsStrictEqual(ctx, chbm, JS_NewInt32(ctx, skip_check));
+            JSValue chbm = JS_GetProperty(ctx, child, AT[A_blendMode]);
+            if (JS_IsStrictEqual(ctx, chbm, JS_NewInt32(ctx, skip_check))) {
+                // Phaser 4.3: one without a blend mode of its own (a nested container) goes back
+                // to the base context rather than keep a previous sibling's
+                JS_FreeValue(ctx, chbm);
+                if (!JS_IsStrictEqual(ctx, cur, base)) {
+                    JS_FreeValue(ctx, cur);
+                    cur = JS_DupValue(ctx, base);
+                    if (call_v(ctx, cur, A_use, 0, NULL)) goto child_out;
+                }
+                goto blend_done;
+            }
+            JSValue curbm = JS_GetProperty(ctx, cur, AT[A_blendMode]);
+            bool other = !JS_IsStrictEqual(ctx, chbm, curbm);
             JS_FreeValue(ctx, curbm);
             if (other) {
                 JSValue c = call_m(ctx, base, A_getClone, 0, NULL);
@@ -1721,6 +1752,7 @@ static JSValue js_p4_container(JSContext *ctx, JSValueConst this_val, int argc, 
             }
             JS_FreeValue(ctx, chbm);
         }
+    blend_done:
         {
             int f = child_fast(ctx, child, cur, camera, tm, &m, false);
             if (f < 0) goto child_out;
@@ -2340,13 +2372,10 @@ static JSValue js_p4_draw(JSContext *ctx, JSValueConst this_val, int argc, JSVal
     if (is_fn(ctx, program, D_bind, DF_programBind) && is_fn(ctx, program, D__processUniformRequest, DF_processRequest)) {
         JSValue req = dget(ctx, program, D_uniformRequests);
         if (JS_IsException(req)) goto out;
-        if (!is_fn(ctx, req, D_each, DF_mapEach)) {
-            JS_FreeValue(ctx, req);
-            if (dcall(ctx, program, D_bind)) goto out;
-        } else {
+        {
             int rc = -1;
             JSValue pr = dget(ctx, program, D_renderer), pgw = JS_UNDEFINED, gs = JS_UNDEFINED, gsb = JS_UNDEFINED;
-            JSValue cur = JS_UNDEFINED, cb = JS_UNDEFINED, pgl = JS_UNDEFINED, ss = JS_UNDEFINED, k = JS_UNDEFINED, ents = JS_UNDEFINED;
+            JSValue cur = JS_UNDEFINED, cb = JS_UNDEFINED, pgl = JS_UNDEFINED, ss = JS_UNDEFINED, k = JS_UNDEFINED;
             if (JS_IsException(pr)) goto prog_out;
             pgw = dget(ctx, pr, D_glWrapper);
             gs = JS_IsException(pgw) ? JS_EXCEPTION : dget(ctx, program, D_glState);
@@ -2358,16 +2387,13 @@ static JSValue js_p4_draw(JSContext *ctx, JSValueConst this_val, int argc, JSVal
             if (upd_bind_obj(ctx, gsb, cb, D_program, D_webGLProgram, -1, D_useProgram, false, pgl)) goto prog_out;
             ss = dget(ctx, pr, D_shaderSetters);
             k = JS_IsException(ss) ? JS_EXCEPTION : dget(ctx, ss, D_constants);
-            ents = JS_IsException(k) ? JS_EXCEPTION : dget(ctx, req, D_entries);
-            if (JS_IsException(ents)) goto prog_out;
-            JSValue args[4] = {JS_DupValue(ctx, program), ents, pgl, k};
+            if (JS_IsException(k)) goto prog_out;
+            JSValueConst args[4] = {program, req, pgl, k};
             JSValue r = js_p4_bind_uniforms(ctx, JS_UNDEFINED, 4, args);
-            JS_FreeValue(ctx, args[0]);
             if (JS_IsException(r)) goto prog_out;
-            if (JS_SetProperty(ctx, req, DA[D_size], JS_NewInt32(ctx, 0)) < 0) goto prog_out;
             rc = 0;
         prog_out:
-            JS_FreeValue(ctx, ents), JS_FreeValue(ctx, k), JS_FreeValue(ctx, ss), JS_FreeValue(ctx, pgl);
+            JS_FreeValue(ctx, k), JS_FreeValue(ctx, ss), JS_FreeValue(ctx, pgl);
             JS_FreeValue(ctx, cb), JS_FreeValue(ctx, cur), JS_FreeValue(ctx, gsb), JS_FreeValue(ctx, gs);
             JS_FreeValue(ctx, pgw), JS_FreeValue(ctx, pr), JS_FreeValue(ctx, req);
             if (rc) goto out;

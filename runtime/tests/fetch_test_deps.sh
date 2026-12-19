@@ -4,7 +4,7 @@
 # tests/run_page.sh and tests/run_vita3k_page.sh. Each is checked against a known hash.
 # - Phaser 3.90.0 (MIT), the version PokeRogue uses: tests/phaser/ runs the native fast paths against
 #   Phaser's own code. ES module build, from the npm registry.
-# - Phaser 4.2.1 (MIT), the version PokeRogue uses since 2026-12: tests/phaser4/ runs js/fastpath4.js
+# - Phaser 4.3.0 (MIT), the version PokeRogue uses since 2026-12-19 (4.2.1 before): tests/phaser4/ runs js/fastpath4.js
 #   against Phaser's own code. ES module build, from the npm registry.
 # - rex's BBCodeText plugin (phaser3-rex-plugins 1.80.20, MIT), the version PokeRogue uses:
 #   tests/phaser/ checks js/fastpath.js's lazy drawing of it against its own. One file of the npm
@@ -29,10 +29,10 @@ if [ ! -f third_party/test/phaser.js ]; then
   mv "$tmp/package/dist/phaser.esm.min.js" third_party/test/phaser.js
 fi
 
-# Phaser 4.2.1 (MIT), the version PokeRogue uses since 2026-12: tests/phaser4/ checks js/fastpath4.js.
-PHASER4=4.2.1
-PHASER4_SHA256=10c483ef182f0e2aafdc2a11b3bcf86cedb02a4b62a14cfce673b2f9b714318b
-if [ ! -f third_party/test/phaser4.js ]; then
+# Phaser 4.3.0 (MIT), the version PokeRogue uses since 2026-12-19: tests/phaser4/ checks js/fastpath4.js.
+PHASER4=4.3.0
+PHASER4_SHA256=96e20860d1b39f64c2a9f06565d54a47b77c80ec5bb23647836ef2dcd4cd7b5d
+if [ ! -f third_party/test/phaser4.js ] || ! grep -q '"4.3.0"\|VERSION:"4.3.0' third_party/test/phaser4.js; then
   tmp4=$(mktemp -d)
   curl -sfL "https://registry.npmjs.org/phaser/-/phaser-$PHASER4.tgz" -o "$tmp4/phaser.tgz"
   echo "$PHASER4_SHA256  $tmp4/phaser.tgz" | sha256sum -c --quiet
