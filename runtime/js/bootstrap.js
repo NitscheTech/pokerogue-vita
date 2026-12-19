@@ -41,6 +41,34 @@
     rt.frameHooks.push(hook);
   }
 
+  // What the game waits in (only with a log): a line for each of the game's phases that lasted a
+  // second or more, with its frames. Long frames have their own lines ([perf] slow frame, [stuck]);
+  // this tells a wait at a good frame rate (a request, a load, a tween), which they don't show
+  // (the fork's log of 2026-12-19: ~10 s between the reward shop and the next wave, no long frame).
+  // Read-only, by PhaseManager's getCurrentPhase / currentPhase and a phase's phaseName; any error
+  // stops it.
+  if (N.logging) {
+    let phase = null, since = 0, frames = 0;
+    const nameOf = (ph) => String(ph.phaseName || (ph.constructor && ph.constructor.name) || "?");
+    const watch = () => {
+      const game = rt.renderer && rt.renderer.game, s = game && game.scene.getScene("battle");
+      const pm = s && s.phaseManager;
+      const ph = pm ? (typeof pm.getCurrentPhase === "function" ? pm.getCurrentPhase() : pm.currentPhase) || null : null;
+      frames++;
+      if (ph === phase) return;
+      const now = N.now();
+      if (phase && now - since >= 1000) {
+        N.log("[phase] " + nameOf(phase) + ": " + ((now - since) / 1000).toFixed(1) + " s, " + frames + " frames" +
+          (ph ? ", then " + nameOf(ph) : ""));
+      }
+      phase = ph, since = now, frames = 0;
+    };
+    const hook = () => {
+      try { watch(); } catch (e) { rt.frameHooks.splice(rt.frameHooks.indexOf(hook), 1); N.log("[phase] lines stopped: " + e); }
+    };
+    rt.frameHooks.push(hook);
+  }
+
   const debugScript = N.debug && N.readFile("debug.js");
   if (debugScript) {
     N.log("[debug] running debug.js from the data folder");

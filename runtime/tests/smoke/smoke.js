@@ -1178,7 +1178,11 @@ async function run() {
       processInput(b) { calls.push("game " + b); return false; }, cancelAction() { calls.push("cancel"); },
     };
     let handler = h;
-    const battle = { ui: { getHandler: () => handler, overlayActive: false }, tweens: { getTweensOf: () => [] } };
+    // (A phase for js/bootstrap.js's [phase] lines too: expect-log.txt has the line it must log.)
+    let phase = { phaseName: "SmokeWaitPhase" };
+    const battle = { ui: { getHandler: () => handler, overlayActive: false }, tweens: { getTweensOf: () => [] },
+      phaseManager: { getCurrentPhase: () => phase } };
+    setTimeout(() => { phase = { phaseName: "SmokeNextPhase" }; }, 1100);
     const saved = rt.renderer;
     rt.renderer = { game: { scene: { getScene: (k) => (k === "battle" ? battle : null), scenes: [] } } };
     try {
@@ -1202,6 +1206,7 @@ async function run() {
       battle.ui.overlayActive = false;
       handler = { active: true }; await nextFrame(); await nextFrame();
       eq(tinted(), [], "tint removed when the window closes");
+      await sleep(1300); // the first phase has ended: its line is logged
     } finally { rt.renderer = saved; }
   });
 

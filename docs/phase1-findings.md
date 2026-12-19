@@ -2817,3 +2817,6 @@ PCH-1004, 976 s, online, waves 63-69 (trainers at 64 and 66), first start of thi
   and 717 ms. What it waits for can't be told from this log: no line marks the game's phases.
 - Memory: heap in use 132 -> 182 MB over 10 minutes with JS left by collections flat at 60 MB;
   GPU textures 55-64 MB.
+- Added for the next log (js/bootstrap.js, with a log only): a `[phase]` line for each of the game's
+  phases that lasted a second or more, with its frames and the phase after it. Read-only.
+  tests/smoke logs one from a stand-in. Not yet run against the real game.
