@@ -176,19 +176,38 @@
   // destroyed after: 89% of a hatch (log212: 21 s for a big one, skip chosen). While an egg makes its
   // Pokemon, init() leaves battleInfo to be built on first use (then as init does: initBattleInfo,
   // then added to the field UI at index 0); destroy() skips one never built.
-  let hatching = 0;
+  //
+  // A trainer's party (gamefix.c "a trainer's party builds battle info on use"): starting a trainer
+  // battle makes all of the trainer's Pokemon in one frame, each with its info box, and a few frames
+  // later updates every one of them (updatePartyForModifiers), though only the one sent out shows
+  // its box. The fork's console log of 2026-12-19: a 1.5 s frame at a trainer wave; desktop, a
+  // party of six: 61.5 ms in addEnemyPokemon, 28.1 ms without the boxes. Their init() runs under
+  // __pkrEnemyInit, which leaves the box to its first use like a hatched Pokemon's; until then
+  // updateInfo() has nothing to update (__pkrInfoWaits), and the box built at first use is brought
+  // up to date at once (updateInfo with its "instant" argument), as the skipped updates would have.
+  let hatching = 0, trainerParty = 0;
+  const waiting = new WeakSet(); // trainer Pokemon whose box is not built yet
   const lazyInfoStats = { deferred: 0, built: 0 };
+  Object.defineProperty(g, "__pkrEnemyInit", { value: (pokemon) => {
+    if (!pokemon.trainerSlot || rt.lazyTrainerInfo === false) return pokemon.init();
+    trainerParty++;
+    try { return pokemon.init(); } finally { trainerParty--; }
+  } });
+  Object.defineProperty(g, "__pkrInfoWaits", { value: (pokemon) => waiting.has(pokemon) });
   Object.defineProperty(g, "__pkrHatch", { value: (fn) => {
     hatching++;
     try { return fn(); } finally { hatching--; }
   } });
   Object.defineProperty(g, "__pkrLazyInfoStats", { value: () => Object.assign({}, lazyInfoStats) });
   Object.defineProperty(g, "__pkrInfoInit", { value: (pokemon, fieldUI) => {
-    if (!hatching || rt.lazyBattleInfo === false || !fieldUI || typeof pokemon.initBattleInfo !== "function" ||
+    if (!(hatching || trainerParty) || rt.lazyBattleInfo === false || !fieldUI || typeof pokemon.initBattleInfo !== "function" ||
         Object.prototype.hasOwnProperty.call(pokemon, "battleInfo") && pokemon.battleInfo) return false;
     lazyInfoStats.deferred++;
+    const sync = trainerParty > 0 && !hatching;
+    if (sync) waiting.add(pokemon);
     const ownDestroy = Object.prototype.hasOwnProperty.call(pokemon, "destroy");
     const unhook = () => {
+      waiting.delete(pokemon);
       delete pokemon.battleInfo;
       if (!ownDestroy) delete pokemon.destroy;
     };
@@ -199,6 +218,7 @@
         lazyInfoStats.built++;
         pokemon.initBattleInfo();
         fieldUI.addAt(pokemon.battleInfo, 0);
+        if (sync && typeof pokemon.battleInfo.updateInfo === "function") pokemon.battleInfo.updateInfo(pokemon, true);
         return pokemon.battleInfo;
       },
       set(v) { unhook(); pokemon.battleInfo = v; },

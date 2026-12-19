@@ -472,6 +472,44 @@ async function run() {
     eq(run(plain), "built, added at 0, |, destroyed, |, built, added at 0, |, same object first in the UI, destroyed, |, built, added at 0", "plain");
     eq(run(fixed), "|, |, |, built, added at 0, same object first in the UI, destroyed, |, built, added at 0", "rewritten");
   });
+  await check("gamefix: a trainer's party builds its battle info only when it is used, same result", async () => {
+    const fixed = await import("./assets/trainer-Pk7rTstC.js"); // a chunk: src/gamefix.c rewrites it
+    const text = await (await fetch("./assets/trainer-Pk7rTstC.js")).text();
+    const plain = new Function(text.replace(/export (function|class)/g, "$1") + "\nreturn { make };")();
+    const run = (mod, builds) => {
+      const log = [], ui = [];
+      class Info {
+        constructor(name) { this.name = name; this.shown = "nothing"; }
+        updateInfo(p, instant) { this.shown = p.name + " " + p.hp; if (!builds) log.push("updated " + p.name + (instant ? " at once" : "")); return Promise.resolve(); }
+        show() { log.push("shows " + this.shown); }
+        destroy() { log.push("destroyed " + this.name); }
+      }
+      const b = { fieldUI: { addAt: (o, i) => { ui.splice(i, 0, o); if (!builds) log.push("added " + o.name); } } };
+      const { BattleScene } = mod.make(b, Info, log);
+      const s = new BattleScene();
+      const wild = s.addEnemyPokemon("W", 0); // not a trainer's: as before
+      const party = ["A", "B", "C"].map((n) => s.addEnemyPokemon(n, 1));
+      log.push("|");
+      party[1].hp = 7;
+      const all = [wild, ...party].map((p) => p.updateInfo(false)); // as updatePartyForModifiers does
+      if (!all.every((r) => r && typeof r.then === "function")) log.push("updateInfo without a promise");
+      log.push("|");
+      party[0].showInfo(); party[1].showInfo(); // sent out, then a switch
+      party[1].hp = 3; party[1].updateInfo(false); party[1].showInfo();
+      log.push("|");
+      for (const p of [wild, ...party]) p.destroy();
+      return builds ? log.filter((l) => !/^(built|destroyed) /.test(l)).join(", ") : log.join(", ");
+    };
+    // what the player sees and the order of everything else is the same; only when the boxes are built differs
+    eq(run(fixed, true), run(plain, true), "shown");
+    eq(run(plain, false), "built W, added W, built A, added A, built B, added B, built C, added C, |, updated W, updated A, updated B, updated C, |, " +
+      "shows A 10, shows B 7, updated B, shows B 3, |, destroyed W, destroyed A, destroyed B, destroyed C", "plain");
+    eq(run(fixed, false), "built W, added W, |, updated W, |, built A, added A, updated A at once, shows A 10, built B, added B, updated B at once, shows B 7, " +
+      "updated B, shows B 3, |, destroyed W, destroyed A, destroyed B", "rewritten");
+    const off = globalThis.__rt.lazyTrainerInfo;
+    globalThis.__rt.lazyTrainerInfo = false; // the switch: as published
+    try { eq(run(fixed, false), run(plain, false), "switched off"); } finally { globalThis.__rt.lazyTrainerInfo = off; }
+  });
   await check("gamefix: the enemy's move choice keeps answers and speeds within one choice, same result", async () => {
     const fixed = await import("./assets/ai-Pk7rTst9.js"); // a chunk: src/gamefix.c rewrites it
     const text = await (await fetch("./assets/ai-Pk7rTst9.js")).text();

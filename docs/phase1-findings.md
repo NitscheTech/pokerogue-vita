@@ -2820,3 +2820,28 @@ PCH-1004, 976 s, online, waves 63-69 (trainers at 64 and 66), first start of thi
 - Added for the next log (js/bootstrap.js, with a log only): a `[phase]` line for each of the game's
   phases that lasted a second or more, with its frames and the phase after it. Read-only.
   tests/smoke logs one from a stand-in. Not yet run against the real game.
+
+### A trainer's party builds its battle info boxes on use (fork 1.3.4, 2026-12-19; desktop only, not yet measured on a console)
+The owner picked the start of trainer battles out of three candidates (the 1.5 s frame at trainer
+wave 66 in the log above). Offline game 5eeb052 (Phaser 4.3.0) on the desktop runtime, saved run
+`fixtures/run-wave163.json`, wave 164 forced to a trainer of six (`gameMode.isWaveTrainer`):
+- Where the frame goes: `Trainer.genPartyMember` x6 74.5 ms; `addEnemyPokemon` x6 61-71 ms, of it
+  `generateAndPopulateMoveset` 34.8 ms (11 calls) and `initBattleInfo` 32.6 ms. The movesets use the
+  run's random numbers, so they stay as they are; the info boxes of five of the six are not shown
+  until their Pokemon is sent out.
+- Change: two gamefix rules ("a trainer's party builds battle info on use"). `addEnemyPokemon` runs
+  a trainer Pokemon's `init()` under `__pkrEnemyInit` (js/core.js), which leaves the box to its first
+  use, as for hatched Pokemon; `Pokemon.updateInfo` returns at once while the box is not built
+  (`updatePartyForModifiers` updated all six a few frames later, which built them all in the first
+  trial), and the box built at first use is updated at once. Wild Pokemon are untouched.
+  `__rt.lazyTrainerInfo = false` switches it off; GAMEFIX_SALT 27.
+- Measured, two fresh runs each way: `addEnemyPokemon` x6 24.4 and 31.5 ms with the rules, 59.4 and
+  57.7 ms without; boxes built at the trainer's start 0 of 6 instead of 6, one more at each send-out
+  (1 at the first command menu, 2 after the first knock-out).
+- Same result both ways: the enemy party (species, levels, HP, move ids) is identical, and the
+  screenshots at the first command menu and after the switch-in of the second Pokemon are identical
+  pixel for pixel (`compare -metric AE`: 0). tests/smoke checks a stand-in chunk both ways and with
+  the switch off (53/53).
+- Expected on the Vita, not measured: about 30 ms of desktop time is roughly 0.4-0.5 s of the 1.5 s
+  frame (13-18x), with one box (about 5 ms desktop, some 0.08 s) moving to each later send-out.
+  `genPartyMember` and the movesets, the larger part, are unchanged.

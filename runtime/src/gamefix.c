@@ -66,6 +66,11 @@
 // __pkrInfoInit first: while hatching, battleInfo is built on first use (as init builds it), and a
 // Pokemon destroyed without it never builds it.
 //
+// a trainer's party builds battle info on use: BattleScene.addEnemyPokemon ends with the new
+// Pokemon's init(), which builds its info box; for a trainer's Pokemon (trainerSlot set) it now runs
+// under js/core.js __pkrEnemyInit, and Pokemon.updateInfo has nothing to do while the box waits
+// (__pkrInfoWaits). See core.js for the measurements and how the box is brought up to date.
+//
 // item bar icons kept: ModifierBar.updateModifiers (the item bars at the top of the battle) destroyed
 // every icon and made all of them again whenever an item changed: ~46 icons late in a run, each a
 // container with the item's sprite, its counts and its holder's Pokemon icon, ~250 ms on the Vita
@@ -286,6 +291,14 @@ static const fix FIXES[] = {
      "this.initBattleInfo(),@1.fieldUI.addAt(this.battleInfo,0);let getSprite=",
      "globalThis.__pkrInfoInit(this,@1.fieldUI)||(this.initBattleInfo(),@1.fieldUI.addAt(this.battleInfo,0));let getSprite=",
      NULL, "initBattleInfo", 0, "loading-scene"},
+    {"a trainer's party builds battle info on use (init)",
+     "@1.init(),@1}removePokemonFromPlayerParty(",
+     "globalThis.__pkrEnemyInit(@1),@1}removePokemonFromPlayerParty(",
+     NULL, "removePokemonFromPlayerParty", 0, "battle-scene"},
+    {"a trainer's party builds battle info on use (update)",
+     "updateInfo(@1){return this.battleInfo.updateInfo(this,@1)}toggleStats(",
+     "updateInfo(@1){return globalThis.__pkrInfoWaits(this)?Promise.resolve():this.battleInfo.updateInfo(this,@1)}toggleStats(",
+     NULL, "toggleStats", 0, "loading-scene"},
     {"item bar icons kept",
      "updateModifiers(@1,@2=!1){this.removeAll(!0);let @3=@1.filter(@1=>@1.isIconVisible()),@4=@3.filt"
      "er(@1=>!@1.pokemonId).sort(modifierSortFunc),@5=@3.filter(@1=>@1.pokemonId).sort(modifierSortFun"
