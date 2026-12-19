@@ -177,8 +177,9 @@
       applied.push("texture pick (" + s.length + ")");
       return s.map((name, i) => "vec4 pkr_t" + i + " = texture2D(" + name + ", outTexCoord);").join(" ") + " pkr_texture = " + pick + ";";
     });
-    // Phaser 4's (its getTexture, after fixPhaser4): the same, returning the unit outTexDatum names.
-    src = src.replace(/if \((floor\(outTexDatum \+ 0\.5\)) == 0\.0\) return texture2D\((\w+), (\w+)\);((?:\s*else if \(\1 == float\(\d+\)\) return texture2D\(\w+, \3\);)+)\s*else return vec4\(0\.0, 0\.0, 0\.0, 0\.0\);/g, (chain, datum, s0, coord, rest) => {
+    // Phaser 4's (its getTexture, after fixPhaser4; 4.3 rounds outTexDatum into texId itself): the
+    // same, returning the unit outTexDatum names.
+    src = src.replace(/if \((floor\(outTexDatum \+ 0\.5\)|texId) == 0\.0\) return texture2D\((\w+), (\w+)\);((?:\s*else if \(\1 == float\(\d+\)\) return texture2D\(\w+, \3\);)+)\s*else return vec4\(0\.0, 0\.0, 0\.0, 0\.0\);/g, (chain, datum, s0, coord, rest) => {
       const units = [[0, s0], ...[...rest.matchAll(/float\((\d+)\)\) return texture2D\((\w+),/g)].map((x) => [+x[1], x[2]])];
       let pick = "vec4(0.0, 0.0, 0.0, 0.0)";
       for (let i = units.length - 1; i >= 0; i--) pick = "(pkr_datum == " + units[i][0] + ".0 ? pkr_t" + i + " : " + pick + ")";

@@ -52,13 +52,6 @@
 // (desktop, fixtures/run-wave199.json); log207 ran out of memory at wave 200 after a session of
 // retries. js/core.js __pkrDestroyAll destroys them first.
 //
-// music loaded without AudioDecoder: since the game's audio rewrite (2026-12-10) a track the game
-// can't stream (no WebCodecs AudioDecoder, as here) goes through the scene's loadBgm, which waits
-// for the track's loader event without queuing the file: it never resolved, so no music played and
-// the party heal at a biome's end stayed on its black fade (log303). loadBgm now calls
-// js/audio.js's __pkrLoadBgm, which fetches the track with the game's loadBgmBytes, decodes it and
-// adds it to the audio cache (what the loader's audio files do).
-//
 // time-of-day widget unsubscribes when destroyed: TimeOfDayWidget listens to the game's
 // onEncounterPhase event and never stops (no destroy of its own), so an old battle's widget, destroyed
 // by the rule above, still had its icons tweened at every encounter: "Supplied items must be elements
@@ -196,7 +189,7 @@ static const fix FIXES[] = {
      "this.set4fv(`baseVariantColors`,@2.flat()).set4fv(`variantColors`,@4.flat())",
      "else @2=@4=globalThis.__pkrZero128;"
      "this.set4fv(`baseVariantColors`,@2).set4fv(`variantColors`,@4)",
-     "@3=[0,0,0,0],@2=[],@4=[];", "baseVariantColors", 0, "battle-scene"},
+     "@3=[0,0,0,0],@2=[],@4=[];", "set4fv(`baseVariantColors`", 0, "battle-scene"},
     {"sprite colours (no fusion)",
      "@1=[0,0,0,0],@2=[],@3=[];for(let @4=0;@4<32;@4++)@2.splice(@2.length,0,...@4<@5.length?@5[@4].map(@6=>@6/255):@1),"
      "@3.splice(@3.length,0,...@4<@7.length?@7[@4]:@1);"
@@ -205,7 +198,7 @@ static const fix FIXES[] = {
      "else for(let @4=0;@4<32;@4++)@2.splice(@2.length,0,...@4<@5.length?@5[@4].map(@6=>@6/255):@1),"
      "@3.splice(@3.length,0,...@4<@7.length?@7[@4]:@1);"
      "this.set4fv(`spriteColors`,@2).set4iv(`fusionSpriteColors`,@3)",
-     NULL, "baseVariantColors", 0, "battle-scene"},
+     NULL, "set4fv(`baseVariantColors`", 0, "battle-scene"},
     {"shiny colours kept",
      "&&Object.hasOwn(@1,@2)){let @3=Object.keys(@1[@2]);for(let @4=0;@4<32;@4++)if(@4<@3.length){"
      "let @5=Array.from(Object.values(@6(@3[@4]))),@7=Array.from(Object.values(@6(@1[@2][@3[@4]])));"
@@ -217,7 +210,7 @@ static const fix FIXES[] = {
      "@8.splice(@8.length,0,...@5.map(@A=>@A/255)),@9.splice(@9.length,0,...@7.map(@B=>@B/255))}"
      "else @8.splice(@8.length,0,...@C),@9.splice(@9.length,0,...@C);"
      "typeof pkrK===`object`&&pkrK&&globalThis.__pkrMemo.set(pkrK,[@8,@9])}}else ",
-     "@C=[0,0,0,0],@8=[],@9=[];", "baseVariantColors", 0, "battle-scene"},
+     "@C=[0,0,0,0],@8=[],@9=[];", "set4fv(`baseVariantColors`", 0, "battle-scene"},
     {"arena tints per frame",
      ".setBoolean(`isOutside`,@1.arena.isOutside()).set3fv(`overrideTint`,@2().map(@3=>@3/255))"
      ".set3fv(`dayTint`,@1.arena.getDayTint().map(@4=>@4/255)).set3fv(`duskTint`,@1.arena.getDuskTint().map(@5=>@5/255))"
@@ -228,7 +221,7 @@ static const fix FIXES[] = {
      "tc:@7(@1.arena.terrainType).map(@8=>@8/255)})).o).set3fv(`overrideTint`,this.__pkrT.ot)"
      ".set3fv(`dayTint`,this.__pkrT.d).set3fv(`duskTint`,this.__pkrT.du).set3fv(`nightTint`,this.__pkrT.n)"
      ".set3fv(`terrainColor`,this.__pkrT.tc)",
-     NULL, "terrainColorRatio", 0, "battle-scene"},
+     NULL, "set1f(`terrainColorRatio`", 0, "battle-scene"},
     {"arena tints per frame (Phaser 4)",
      "setupUniforms(@1){super.setupUniforms(@1);let @2=this.programManager,@3=@4.arena;"
      "@2.setUniform(`ignoreTimeTint`,this.current.ignoreTimeTint),@2.setUniform(`terrainColorRatio`,this.current.terrainColorRatio);"
@@ -253,11 +246,11 @@ static const fix FIXES[] = {
      "pkrS=this.__pkrS,pkrF=this.game.loop.frame;"
      "if(pkrS&&pkrS.f===pkrF&&pkrS.s===this.currentShader&&pkrS.m===@3&&pkrS.v===@4&&pkrS.y===@5)return;"
      "this.flush();this.__pkrS={f:pkrF,s:this.currentShader,m:@3,v:@4,y:@5};this.set1f(`time`,@5)",
-     NULL, "terrainColorRatio", 0, "battle-scene"},
+     NULL, "set1f(`terrainColorRatio`", 0, "battle-scene"},
     {"arena sprites drawn together",
      ".set1f(`terrainColorRatio`,@1)}onBatch(@2){@2&&this.flush()}",
      ".set1f(`terrainColorRatio`,@1)}onBatch(@2){@2&&!(this.__pkrS&&this.name===`FieldSprite`)&&this.flush()}",
-     NULL, "terrainColorRatio", 0, "battle-scene"},
+     NULL, "set1f(`terrainColorRatio`", 0, "battle-scene"},
     {"item list cursor without a rebuild",
      "processModifierTransferModeUpDownInput(@1){let @2=!1,@3=this.options[this.optionsCursor];"
      "return this.partyUiMode===@4.MODIFIER_TRANSFER&&(@3!==4e3&&(this.transferQuantities[@3]=this.transferQuantitiesMax[@3]),"
@@ -266,11 +259,16 @@ static const fix FIXES[] = {
      "return this.partyUiMode===@4.MODIFIER_TRANSFER&&@3!==4e3&&this.transferQuantities[@3]!==this.transferQuantitiesMax[@3]&&"
      "(this.transferQuantities[@3]=this.transferQuantitiesMax[@3],this.updateOptions()),@2=this.moveOptionCursor(@1),@2}",
      NULL, "processModifierTransferModeUpDownInput", 0, "loading-scene"},
-    {"music loaded without AudioDecoder",
-     "async loadBgm(@1){let{promise:@2,resolve:@3,reject:@4}=Promise.withResolvers(),@5=`filecomplete-audio-${@1}`",
-     "async loadBgm(@1){if(globalThis.__pkrLoadBgm)return await globalThis.__pkrLoadBgm(this,@1);"
-     "let{promise:@2,resolve:@3,reject:@4}=Promise.withResolvers(),@5=`filecomplete-audio-${@1}`",
-     NULL, "filecomplete-audio-", 0, "loading-scene"},
+    // The same in the game of 2026-12-19 (no result variable). A rule with another's name is the
+    // other form of that rule: either one applied is enough.
+    {"item list cursor without a rebuild",
+     "processModifierTransferModeUpDownInput(@1){let @3=this.options[this.optionsCursor];"
+     "return this.partyUiMode===@4.MODIFIER_TRANSFER&&(@3!==4e3&&(this.transferQuantities[@3]=this.transferQuantitiesMax[@3]),"
+     "this.updateOptions()),this.moveOptionCursor(@1)}",
+     "processModifierTransferModeUpDownInput(@1){let @3=this.options[this.optionsCursor];"
+     "return this.partyUiMode===@4.MODIFIER_TRANSFER&&@3!==4e3&&this.transferQuantities[@3]!==this.transferQuantitiesMax[@3]&&"
+     "(this.transferQuantities[@3]=this.transferQuantitiesMax[@3],this.updateOptions()),this.moveOptionCursor(@1)}",
+     NULL, "processModifierTransferModeUpDownInput", 0, "loading-scene"},
     {"a reset destroys the old battle",
      "this.children.removeAll(!0),this.game.domContainer.innerHTML=``,this.launchBattle()",
      "globalThis.__pkrDestroyAll(this.children),this.game.domContainer.innerHTML=``,this.launchBattle()",
@@ -485,8 +483,10 @@ static void chunk_name(const char *url, char *out, size_t n) {
 // shows here: one line per rule its chunk was compiled without. Compiling happens once per game
 // update (later starts load the compiled code), so it is in the log of that first start.
 // The chunk is the one with at least one of its rules' markers: a build can have more chunks of a
-// name (2026-11-30: a 0 KB loading-scene-Bd_SGN5S.js beside the real one). A chunk that lost
-// every marker of its rules would go unreported.
+// name (2026-11-30: a 0 KB loading-scene-Bd_SGN5S.js beside the real one). Only rules whose marker
+// is in the chunk are reported (the Phaser 3 game's pipeline rules have markers only its code has,
+// so the Phaser 4 game doesn't warn about them); a rule that lost its marker goes unreported here
+// (the log check compares the rules applied with the file's).
 static void warn_missed(const char *url, const int *hits, const bool *has_marker) {
     char name[64];
     chunk_name(url, name, sizeof name);
@@ -498,7 +498,11 @@ static void warn_missed(const char *url, const int *hits, const bool *has_marker
     for (int f = 0; f < NFIX; f++) {
         const fix *x = &FIXES[f];
         int max = x->max > 0 ? x->max : 1;
-        if (strcmp(x->chunk, name) || hits[f] >= max) continue;
+        if (strcmp(x->chunk, name) || hits[f] >= max || !has_marker[f]) continue;
+        bool other = false; // another form of the rule (the same name) applied
+        for (int g = 0; g < NFIX && !other; g++)
+            other = g != f && hits[g] >= (FIXES[g].max > 0 ? FIXES[g].max : 1) && !strcmp(FIXES[g].name, x->name);
+        if (other) continue;
         if (hits[f]) host_log("[gamefix] WARNING %s: \"%s\" matched %d of %d places: the game changed that code", base, x->name, hits[f], max);
         else host_log("[gamefix] WARNING %s: \"%s\" not applied: the game changed that code (its own code runs)", base, x->name);
     }

@@ -1,0 +1,61 @@
+diff --git a/source/custom_shaders.c b/source/custom_shaders.c
+--- a/source/custom_shaders.c
++++ b/source/custom_shaders.c
+@@ -542,6 +542,19 @@
+ 	return sz;
+ }
+ 
++#ifdef HAVE_SHADER_CACHE
++// Patched (pokerogue-vita): opens a shader cache file for reading, unless it is too short to hold a
++// program (an empty one was left by a shader that failed to compile): then it is compiled again.
++static SceUID open_cached_shader(const char *fname) {
++	SceUID f = sceIoOpen(fname, SCE_O_RDONLY, 0777);
++	if (f >= 0 && sceIoLseek(f, 0, SCE_SEEK_END) < 64) {
++		sceIoClose(f);
++		return -1;
++	}
++	return f;
++}
++#endif
++
+ void *serialize_shader(void *out, size_t *sz, shader *s, GLboolean save_bindings) {
+ 	uint32_t matrix_uniforms_num;
+ 	*sz = serialized_shader_size(s, save_bindings, &matrix_uniforms_num);
+@@ -671,6 +684,10 @@
+ #endif
+ 	shark_clear_output();
+ #ifdef HAVE_SHADER_CACHE
++	// Patched (pokerogue-vita): nothing to cache when the shader didn't compile (s->prog is NULL:
++	// serializing it crashed, and the cache file was left empty).
++	if (!s->prog)
++		return;
+ 	SceUID f = sceIoOpen(cache_fname, SCE_O_CREAT | SCE_O_WRONLY | SCE_O_TRUNC, 0777);
+ 	size_t sz;
+ 	void *buf = serialize_shader(NULL, &sz, s, save_bindings);
+@@ -1763,7 +1780,7 @@
+ 	uint64_t hash = XXH3_64bits(s->source, s->size);
+ 	uint8_t subdir_hash = hash >> 56;
+ 	sprintf(fname, "%s/%s/%02X/%llX.gxp", vgl_shader_cache_path, s->type == GL_VERTEX_SHADER ? "v" : "f", subdir_hash, hash);
+-	SceUID f = sceIoOpen(fname, SCE_O_RDONLY, 0777);
++	SceUID f = open_cached_shader(fname);
+ 	if (f >= 0) {
+ 		vgl_free(s->source);
+ 		s->source = NULL;
+@@ -2143,7 +2160,7 @@
+ 			uint64_t hash = XXH3_64bits(p->vshader->source, p->vshader->size);
+ 			uint8_t subdir_hash = hash >> 56;
+ 			sprintf(vert_fname, "%s/v/%02X/%llX.gxp", vgl_shader_cache_path, subdir_hash, hash);
+-			SceUID f = sceIoOpen(vert_fname, SCE_O_RDONLY, 0777);
++			SceUID f = open_cached_shader(vert_fname);
+ 			if (f >= 0) {
+ 				size_t sz = sceIoLseek(f, 0, SCE_SEEK_END);
+ 				sceIoLseek(f, 0, SCE_SEEK_SET);
+@@ -2158,7 +2175,7 @@
+ 			uint64_t hash = XXH3_64bits(p->fshader->source, p->fshader->size);
+ 			uint8_t subdir_hash = hash >> 56;
+ 			sprintf(frag_fname, "%s/f/%02X/%llX.gxp", vgl_shader_cache_path, subdir_hash, hash);
+-			SceUID f = sceIoOpen(frag_fname, SCE_O_RDONLY, 0777);
++			SceUID f = open_cached_shader(frag_fname);
+ 			if (f >= 0) {
+ 				size_t sz = sceIoLseek(f, 0, SCE_SEEK_END);
+ 				sceIoLseek(f, 0, SCE_SEEK_SET);

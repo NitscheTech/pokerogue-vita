@@ -9,7 +9,8 @@
 #                    platform_vita.c)
 #   patches/vitagl-*.patch (fail glLinkProgram instead of crashing when a shader did not compile;
 #   optional dump of translated shader sources for debugging; GLSL lessThan/lessThanEqual were
-#   swapped)
+#   swapped; no shader cache file for a shader that did not compile, which crashed, and cache files
+#   too short to hold a program are compiled again)
 # Output: third_party/vita-vitagl/{include,lib}
 set -euo pipefail
 cd "$(dirname "$0")/.."

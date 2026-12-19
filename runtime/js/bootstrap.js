@@ -180,10 +180,111 @@
           N.log("[phaser] " + name + ": shader program not made ahead (" + e + ")");
         }
       }
+      (learned || (learned = programsLearned(game, P, ours))).step();
       // (the game adds its nodes while it loads; looked for until 10 minutes after start)
       if (Date.now() > until) game.events.off("prerender", check);
     };
+    let learned = null; // (once the renderer has its render nodes)
     game.events.on("prerender", check);
+  }
+  // Phaser's own programs, and the game's in other configurations, made ahead too. Phaser builds a
+  // program the first time a node draws with a configuration it hasn't drawn with: a shape with a
+  // gradient, a stencil's alpha discard, a texture count. Building one stalls that frame on the
+  // console: 3.4 s in battle for a shape program before vitaGL's cache had it (log338), 20-50 ms
+  // from the cache. Each program Phaser builds is remembered in
+  // <data>/shader-programs.json (its node, the shader additions switched on, the features), and
+  // from the next start they are built while the game loads, one per frame, so a draw finds them.
+  // The additions are taken from the node as it is, by name, so a Phaser or game update that changes
+  // a shader's source builds the new one; an addition the node doesn't have (a variant made by a
+  // render node, such as a texture count) is built from the source kept in the file. Only programs
+  // the game drew with: one that doesn't build throws in Phaser and isn't remembered. (Making the
+  // gradient shape's at every start crashed 1.3.1 on the console: it doesn't compile there, and
+  // vitaGL's shader cache then crashed; patches/vitagl-0004.) Only programs: the node's own record
+  // of them (with their vertex arrays) is still made at its draw, which is cheap.
+  function programsLearned(game, P, phaserNodes) {
+    const FILE = "shader-programs.json", MAX = 64;
+    const r = game.renderer, mgr = r.renderNodes, factory = r.shaderProgramFactory;
+    const none = { step() {} };
+    if (!mgr || !factory || typeof factory.createShaderProgram !== "function" || typeof factory.getShaderProgram !== "function") return none;
+    let list = [];
+    try {
+      const v = JSON.parse(N.readFile(FILE) || "null");
+      if (v && Array.isArray(v.programs)) list = v.programs.filter((e) => e && typeof e.node === "string" && Array.isArray(e.adds));
+    } catch (e) { N.log("[phaser] " + FILE + " unreadable, starting a new one: " + e); }
+    const idOf = (e) => e.node + "|" + e.base + "|" + e.adds.map((a) => a.name).join(",") + "|" + e.features.join(",");
+    const known = new Set(list.map(idOf));
+    const queue = list.slice();
+    let replaying = false, made = 0, madeMs = 0, saving = false;
+    rt.shaderProgramsAhead = { remembered: list.length, made: () => made }; // (tests/phaser4)
+    const save = () => {
+      if (saving) return;
+      saving = true;
+      // (written after the frame, by the file thread)
+      Promise.resolve().then(() => {
+        saving = false;
+        while (list.length > MAX) known.delete(idOf(list.shift()));
+        (N.writeFileLater || N.writeFile)(FILE, JSON.stringify({ phaser: P.VERSION, programs: list }));
+      });
+    };
+    const nodeOf = (base) => {
+      for (const name in mgr._nodes) {
+        const pm = mgr._nodes[name] && mgr._nodes[name].programManager;
+        if (pm && pm.currentConfig && pm.currentConfig.base === base) return name;
+      }
+      return null;
+    };
+    const create = factory.createShaderProgram;
+    factory.createShaderProgram = function (name, base, additions, features) {
+      const t0 = Date.now(), program = create.apply(this, arguments);
+      if (!replaying) {
+        try {
+          const node = nodeOf(base);
+          const e = node && {
+            node, base: base.name,
+            adds: (additions || []).filter((a) => !a.disable).map((a) => ({ name: a.name, additions: a.additions })),
+            features: (features || []).slice().sort(),
+          };
+          const fresh = !!e && !known.has(idOf(e));
+          if (fresh) known.add(idOf(e)), list.push(e), save();
+          N.log("[phaser] shader program " + name + " built at its first draw (" + (Date.now() - t0) + " ms)" +
+            (fresh ? "; made ahead from the next start" : e ? "" : "; not remembered (no render node has its shader)"));
+        } catch (err) { N.log("[phaser] shader program " + name + " not remembered: " + err); }
+      }
+      return program;
+    };
+    // One a frame, once its node exists (Phaser's own nodes are made for it, as their first use would).
+    const step = () => {
+      if (!queue.length) return;
+      const e = queue[0];
+      let n = mgr._nodes[e.node];
+      if (!n) {
+        const ctor = mgr._nodeConstructors && mgr._nodeConstructors[e.node];
+        if (!ctor || !phaserNodes.has(ctor)) { queue.push(queue.shift()); return; } // the game's: not added yet
+        n = mgr.getNode(e.node);
+      }
+      queue.shift();
+      build(n, e);
+      if (!queue.length && made) N.log("[phaser] " + made + " shader programs made ahead of their first draw (" + madeMs + " ms)");
+    };
+    const build = (n, e) => {
+      const cfg = n && n.programManager && n.programManager.currentConfig;
+      if (!cfg || (e.base && cfg.base.name !== e.base)) return;
+      const cur = new Map(cfg.additions.map((a) => [a.name, a]));
+      const adds = e.adds.map((a) => ({ name: a.name, additions: (cur.get(a.name) || a).additions, disable: false }));
+      const features = (e.features || cfg.features).slice();
+      if (factory.programs[factory.getKey(cfg.base, adds, features.slice())]) return;
+      const t0 = Date.now();
+      replaying = true;
+      try {
+        factory.getShaderProgram(cfg.base, adds, features);
+        made++;
+        madeMs += Date.now() - t0;
+      } catch (err) {
+        N.log("[phaser] shader program for " + e.node + " not made ahead (" + err + ")");
+      } finally { replaying = false; }
+    };
+    // (entries for game nodes that never appear wait until the 10 minutes are over)
+    return { step };
   }
   function onPhaser4(P) {
     const GP = P.Game && P.Game.prototype, gboot = GP && GP.boot;

@@ -247,7 +247,7 @@ async function run() {
   const rt = globalThis.__rt, fp = rt.fastpath4;
   report("phaser4: runtime saw Phaser " + Phaser.VERSION, rt.phaserMajor === 4);
   const groups = fp ? fp.groups.map((g) => g.name) : [];
-  const expected = ["uniforms", "sprites", "batches", "draws"];
+  const expected = ["uniforms", "sprites", "draws"];
   report("phaser4: fast paths installed", fp && fp.on && expected.every((n) => groups.includes(n)), groups.join(", ") || "none");
   report("phaser4: scene renders frames", game.scene.getScene("test").frames >= 10);
   const gl = game.renderer.gl;
@@ -279,13 +279,13 @@ async function run() {
   const before = state();
   await nextFrames(game, 2);
   report("phaser4: container children keep their alpha and scroll factor", state() === before, before);
-  // The flushes found their texture count and program unchanged (js/fastpath4.js 3); the probe
-  // below compares their GL calls with Phaser's.
-  const b0 = rt.fp4BatchStats();
-  await nextFrames(game, 2);
-  const b1 = rt.fp4BatchStats();
-  report("phaser4: batch flushes reuse the texture count and program", b1.ftcSkips > b0.ftcSkips && b1.suiteSkips > b0.suiteSkips,
-    JSON.stringify({ texCount: (b1.ftcSkips - b0.ftcSkips) / 2, program: (b1.suiteSkips - b0.suiteSkips) / 2 }));
+  // Phaser 4.3 remembers the texture count's additions and the last program itself (it replaced
+  // js/fastpath4.js 3, which is offered only to a Phaser without that); the probe below compares
+  // the GL calls with Phaser's.
+  const bhq = game.renderer.renderNodes.getNode("BatchHandlerQuad");
+  report("phaser4: batch flushes reuse the texture count and program",
+    !!(bhq.programManager._lastSuite && bhq.programManager._lastSuite.suite) && !groups.includes("batches"),
+    groups.includes("batches") ? "batches group installed" : "Phaser's own");
   // Shader additions switched on and off again (smooth pixel art, as BatchHandlerQuad.updateShaderConfig
   // does): the program found is Phaser's for each setting.
   {
@@ -300,7 +300,22 @@ async function run() {
     set(true);
     const [a2, b2] = pick();
     report("phaser4: shader additions switched on and off pick Phaser's program", ok && a0 === b0 && a0b === a0 && a1 === b1 && a1 !== a0 && a2 === b2 && a2 === a0,
-      "flag changes " + rt.fp4BatchStats().flagChanges);
+      rt.fp4BatchStats ? "flag changes " + rt.fp4BatchStats().flagChanges : "");
+  }
+  // Programs made ahead (js/bootstrap.js programsLearned): a program built at a draw (the one above
+  // with the additions switched off) is remembered in <data>/shader-programs.json, and on the next
+  // start (the page runs twice) remembered programs are made ahead.
+  {
+    await nextFrames(game, 1); // (saved after the frame that built it)
+    if (globalThis.__native.waitWrites) globalThis.__native.waitWrites();
+    let saved = null;
+    try { saved = JSON.parse(globalThis.__native.readFile("shader-programs.json")); } catch (e) { saved = String(e); }
+    const kept = saved && Array.isArray(saved.programs) ? saved.programs : [];
+    const quad = kept.some((e) => e.node === "BatchHandlerQuad" && e.adds.some((a) => a.name === "SmoothPixelArt"));
+    const ahead = rt.shaderProgramsAhead, made = ahead ? ahead.made() : -1;
+    report("phaser4: shader programs remembered and made ahead at the next start",
+      quad && saved.phaser === Phaser.VERSION && !!ahead && (ahead.remembered === 0 || made >= 1),
+      JSON.stringify({ remembered: ahead && ahead.remembered, made, kept: kept.map((e) => e.node + ":" + e.adds.map((a) => a.name).join("+")) }));
   }
   // The update list (js/fastpath4.js 4): playing animations advance, a finished one stops, a sprite
   // added later animates too, and stopped ones leave the set.
@@ -369,22 +384,24 @@ async function run() {
     for (const t of [own, again, boxed, box]) t.destroy();
     rt.textCache.clear(); // (the probe below compares frames: no texture left over from here)
   }
-  // Animation removal listeners (js/fastpath4.js 7): one per sprite in a set; a removed animation
-  // stops the sprites playing it (AnimationState.globalRemove), and destroyed sprites leave the set.
+  // Animation removal listeners (js/fastpath4.js 7, or Phaser 4.3's own _animationStates): one per
+  // sprite in a set; a removed animation stops the sprites playing it (AnimationState.globalRemove),
+  // and destroyed sprites leave the set.
   {
-    const am = scene.anims, n0 = rt.fp4AnimStates(am);
+    const count = (m) => (m._animationStates ? m._animationStates.size : rt.fp4AnimStates(m));
+    const am = scene.anims, n0 = count(am);
     const extra = Array.from({ length: 5 }, (_, i) => scene.add.sprite(20 + i * 10, 520, "atlas", "f0"));
-    const n1 = rt.fp4AnimStates(am);
+    const n1 = count(am);
     am.create({ key: "tmp", frames: [{ key: "atlas", frame: "f1" }, { key: "atlas", frame: "f2" }], frameRate: 30, repeat: -1 });
     extra[0].play("tmp");
     extra[1].play("tmp");
     extra[2].play("spin");
     for (const sp of extra.slice(3)) sp.destroy();
-    const n2 = rt.fp4AnimStates(am);
+    const n2 = count(am);
     am.remove("tmp");
     const stopped = !extra[0].anims.isPlaying && !extra[1].anims.isPlaying && extra[2].anims.isPlaying;
     for (const sp of extra.slice(0, 3)) sp.destroy();
-    const n3 = rt.fp4AnimStates(am);
+    const n3 = count(am);
     report("phaser4: animation removal listeners kept in a set", n0 > 0 && n1 === n0 + 5 && n2 === n1 - 2 && n3 === n0 && stopped,
       JSON.stringify({ n0, n1, n2, n3, stopped }));
   }
@@ -717,9 +734,11 @@ async function run() {
   }
   // js/fastpath4.js 14: a new DynamicTexture keeps one GPU texture (Phaser 4.2.1 also leaves its
   // TextureSource's first one behind for good), and it draws the same with the first one deleted.
+  // Phaser 4.3 deletes it itself: then one GPU texture, and it draws.
   {
     const r = game.renderer, gl = r.gl, sc = game.scene.getScene("test");
-    let detail = groups.includes("dynTexture") ? "" : "not installed";
+    const own = /deleteTexture\(\w+\.source\.glTexture\)/.test(String(Phaser.Textures.DynamicTexture));
+    let detail = groups.includes("dynTexture") || own ? "" : "not installed";
     if (!detail) {
       const shown = sc.children.list.filter((o) => o.visible);
       shown.forEach((o) => o.setVisible(false));
@@ -730,10 +749,10 @@ async function run() {
       }));
       const run = async (on) => {
         fp.set(on);
-        const key = "pkr-dt-" + on, n0 = r.glTextureWrappers.length, s0 = rt.dynTextureStats.deleted;
+        const key = "pkr-dt-" + on, n0 = r.glTextureWrappers.length, s0 = own ? 0 : rt.dynTextureStats.deleted;
         const dt = sc.textures.addDynamicTexture(key, 128, 64);
         dt.fill(0x3366cc, 1, 0, 0, 128, 64).draw(sc.make.image({ key: "atlas", frame: "f2", x: 40, y: 30 }, false)).render();
-        const kept = r.glTextureWrappers.length - n0, deleted = rt.dynTextureStats.deleted - s0;
+        const kept = r.glTextureWrappers.length - n0, deleted = own ? 0 : rt.dynTextureStats.deleted - s0;
         const img = sc.add.image(300, 200, key).setScale(2);
         await nextFrames(game, 2);
         const px = await shot();
@@ -749,7 +768,10 @@ async function run() {
       for (let i = 0; i < on.px.length; i += 4) { if (on.px[i + 2] !== off.px[i + 2] || on.px[i] !== off.px[i]) diff++; if (off.px[i + 2] > 150) lit++; }
       const vitagl = /SGX543/.test(String(gl.getParameter(gl.RENDERER)));
       const counts = { off: [off.kept, off.deleted, off.gone], on: [on.kept, on.deleted, on.gone] };
-      if (off.kept !== 2 || on.kept !== 1 || on.deleted !== 1 || off.deleted !== 0 || on.gone !== 0) detail = "textures kept/deleted/left after removal " + JSON.stringify(counts);
+      if (own) {
+        if (off.kept !== 1 || on.kept !== 1 || off.gone !== 0 || on.gone !== 0) detail = "Phaser's own: textures kept/left " + JSON.stringify(counts);
+        else if (!vitagl && (diff || lit < 5000)) detail = "pixels: " + diff + " differ, " + lit + " lit";
+      } else if (off.kept !== 2 || on.kept !== 1 || on.deleted !== 1 || off.deleted !== 0 || on.gone !== 0) detail = "textures kept/deleted/left after removal " + JSON.stringify(counts);
       else if (!vitagl && (diff || lit < 5000)) detail = "pixels: " + diff + " differ, " + lit + " lit";
     }
     report("phaser4: a DynamicTexture keeps one GPU texture and draws the same", !detail, detail);
