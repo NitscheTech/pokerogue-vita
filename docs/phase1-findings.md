@@ -2727,3 +2727,16 @@ The other three fixes for log322's black first battle frame:
 - tests/smoke: "a shader that doesn't compile fails its link (twice)". It runs in Vita3K too, with
   the console's compiler and the patched vitaGL. tests/phaser4: remembered programs made ahead on
   the second start (4 programs, 23 ms on desktop).
+
+### 1.3.2 on the console: starts again, programs remembered (log343, runtime 1.3.2, 2026-12-19)
+- The start after 1.3.1's crash (log341, which ended at "[arena] loading" like the dumped one) ran
+  1.3.2 from the updater. Waves 109-112 (power plant, factory), 6 minutes, back to the title; no
+  crash or failed shader link.
+- In battle the median p50 was 26.9 ms of JS per frame (log338: 28.6). Memory as in log338: heap
+  121-133 MB, JS left by a collection 59 MB, GPU textures 53-64 MB; 3 collections, at most 1.4 s.
+- This first start had no remembered programs: 11 Phaser programs were built at their first draw
+  and saved (shader-programs.json, written in 106 ms on the file thread). Two of them came during
+  play: `SHAPE_` in wave 109 (146 ms) and a tile sprite's (79 ms). The rest came while loading.
+  From the next start they are made ahead.
+- Long frames only at start-up (module set-up 5-6 s with two watchdog notes, Continue setup) and the
+  2.65 s return to the title, as before.
