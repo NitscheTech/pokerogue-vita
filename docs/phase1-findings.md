@@ -2699,3 +2699,8 @@ The other three fixes for log322's black first battle frame:
   (N ms)`, so a log shows what is still built during play.
 - tests/phaser4: on the second start, 5 remembered programs were made ahead (23 ms on desktop), and
   the first gradient shape built no program at its draw.
+- Vita3K (build 4478) crashes (a trap in the emulator) building the gradient shape shader, which the
+  console builds and draws (log338). Shown on CI: with the program made at start, the phaser4 page
+  stopped after its first frame; without it, at the page's own gradient draw. The Vita3K page
+  runner now sets `emulator=1` in config.txt, which skips that program at start, and the page then
+  draws no gradient.

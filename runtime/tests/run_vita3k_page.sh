@@ -33,7 +33,9 @@ if [ -f .cache/private/libshacccg.suprx ]; then
   cp -r "tests/$NAME/." "$DATA/$NAME/"
   cp scripts/probe_verify_*.js "$DATA/$NAME/"
   [ -d third_party/test ] && cp -r third_party/test/. "$DATA/$NAME/"
-  printf 'local=%s\nprofile=0\nlog=1\n' "$NAME" > "$DATA/config.txt"
+  # emulator=1: Vita3K (build 4478) crashes building Phaser 4.3's gradient shape shader, which the
+  # console builds (log338); the runtime doesn't make it ahead and tests/phaser4 draws no gradient.
+  printf 'local=%s\nprofile=0\nlog=1\nemulator=1\n' "$NAME" > "$DATA/config.txt"
 else
   MODE=boot
   echo "(no .cache/private/libshacccg.suprx: checking the boot only)"

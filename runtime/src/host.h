@@ -37,6 +37,7 @@ typedef struct {
     bool gpu_profile;        // config.txt gpuprofile=1 (debug builds): GPU time per shader, one frame every 10 s
     bool no_shader_fix;      // config.txt shaderfix=0 (debug builds): the game's shaders without js/webgl.js's rewrites
     bool no_precompile;      // config.txt precompile=0 (debug builds): shader variants only built when first drawn
+    bool emulator;           // config.txt emulator=1 (the Vita3K tests): skips what Vita3K can't run
     bool no_gamefix;         // config.txt gamefix=0: the game's code without gamefix.c's rewrites
     int profile_rate;        // JS operations between samples (config.txt profile_rate=N; 0: QuickJS's 10000)
     double sample_ms;        // at most one sample per this many ms, so samples follow time rather than

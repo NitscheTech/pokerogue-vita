@@ -212,7 +212,8 @@
     const idOf = (e) => e.node + "|" + e.base + "|" + e.adds.map((a) => a.name).join(",") + "|" + e.features.join(",");
     const known = new Set(list.map(idOf));
     const queue = list.slice();
-    queue.push({ node: "BatchHandlerShape", enable: ["ShapeGradient"] }); // (skipped once remembered: built already)
+    // (skipped once remembered: built already; not in Vita3K, which crashes building it)
+    if (!N.emulator) queue.push({ node: "BatchHandlerShape", enable: ["ShapeGradient"] });
     let replaying = false, made = 0, madeMs = 0, saving = false;
     const save = () => {
       if (saving) return;
