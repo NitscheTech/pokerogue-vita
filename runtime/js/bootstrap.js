@@ -190,15 +190,17 @@
   // Phaser's own programs, and the game's in other configurations, made ahead too. Phaser builds a
   // program the first time a node draws with a configuration it hasn't drawn with: a shape with a
   // gradient, a stencil's alpha discard, a texture count. Building one stalls that frame on the
-  // console: 3.4 s in battle for Phaser 4.3's gradient shape shader before vitaGL's cache had it
-  // (log338), and 20-50 ms from the cache. Each program Phaser builds is remembered in
+  // console: 3.4 s in battle for a shape program before vitaGL's cache had it (log338), 20-50 ms
+  // from the cache. Each program Phaser builds is remembered in
   // <data>/shader-programs.json (its node, the shader additions switched on, the features), and
   // from the next start they are built while the game loads, one per frame, so a draw finds them.
   // The additions are taken from the node as it is, by name, so a Phaser or game update that changes
   // a shader's source builds the new one; an addition the node doesn't have (a variant made by a
-  // render node, such as a texture count) is built from the source kept in the file. The gradient
-  // shape's is made on the first start as well: PokeRogue draws it in battle. Only programs: the
-  // node's own record of them (with their vertex arrays) is still made at its draw, which is cheap.
+  // render node, such as a texture count) is built from the source kept in the file. Only programs
+  // the game drew with: one that doesn't build throws in Phaser and isn't remembered. (Making the
+  // gradient shape's at every start crashed 1.3.1 on the console: it doesn't compile there, and
+  // vitaGL's shader cache then crashed; patches/vitagl-0004.) Only programs: the node's own record
+  // of them (with their vertex arrays) is still made at its draw, which is cheap.
   function programsLearned(game, P, phaserNodes) {
     const FILE = "shader-programs.json", MAX = 64;
     const r = game.renderer, mgr = r.renderNodes, factory = r.shaderProgramFactory;
@@ -212,9 +214,8 @@
     const idOf = (e) => e.node + "|" + e.base + "|" + e.adds.map((a) => a.name).join(",") + "|" + e.features.join(",");
     const known = new Set(list.map(idOf));
     const queue = list.slice();
-    // (skipped once remembered: built already; not in Vita3K, which crashes building it)
-    if (!N.emulator) queue.push({ node: "BatchHandlerShape", enable: ["ShapeGradient"] });
     let replaying = false, made = 0, madeMs = 0, saving = false;
+    rt.shaderProgramsAhead = { remembered: list.length, made: () => made }; // (tests/phaser4)
     const save = () => {
       if (saving) return;
       saving = true;
@@ -269,9 +270,7 @@
       const cfg = n && n.programManager && n.programManager.currentConfig;
       if (!cfg || (e.base && cfg.base.name !== e.base)) return;
       const cur = new Map(cfg.additions.map((a) => [a.name, a]));
-      const adds = e.enable
-        ? cfg.additions.filter((a) => !a.disable || e.enable.includes(a.name)).map((a) => ({ name: a.name, additions: a.additions, disable: false }))
-        : e.adds.map((a) => ({ name: a.name, additions: (cur.get(a.name) || a).additions, disable: false }));
+      const adds = e.adds.map((a) => ({ name: a.name, additions: (cur.get(a.name) || a).additions, disable: false }));
       const features = (e.features || cfg.features).slice();
       if (factory.programs[factory.getKey(cfg.base, adds, features.slice())]) return;
       const t0 = Date.now();

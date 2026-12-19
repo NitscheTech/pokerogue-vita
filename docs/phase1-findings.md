@@ -2704,3 +2704,26 @@ The other three fixes for log322's black first battle frame:
   stopped after its first frame; without it, at the page's own gradient draw. The Vita3K page
   runner now sets `emulator=1` in config.txt, which skips that program at start, and the page then
   draws no gradient.
+
+### 1.3.1 crashed at start: vitaGL's shader cache and a shader that doesn't compile (log of 2026-12-19, runtime 1.3.2)
+- 1.3.1 crashed on the console during loading, at its first start (a data abort; the log ends at
+  "[arena] loading"). The dump (vita-parse-core with the dev build of 6cfcedf): the main thread in
+  vitaGL's `serialize_shader`, copying a NULL program (`memcpy(buf, s->prog, s->size)`, R1 = 0),
+  called from `compile_shader`'s shader cache write. The gradient shape program that 1.3.1 made at
+  every start (`SHAPE__ShapeGradient`) doesn't compile with the console's shader compiler, and
+  vitaGL then wrote the missing program to its cache. So Vita3K was right: it runs the same
+  compiler and the same vitaGL, and stopped the same way. The 1.3.1 entries above are wrong to call
+  it Vita3K's problem. The game never draws a gradient (log338's 3.4 s shape program was another
+  one), so nothing had built that shader before.
+- Before crashing, vitaGL had created and truncated the shader's cache file, so the console keeps an
+  empty file there. Read back, an empty file would be taken as a program.
+- Fixes:
+  - patches/vitagl-0004: no cache write for a shader that didn't compile, and a cache file too
+    short to hold a program (under 64 bytes) is ignored, so the shader is compiled again. The link
+    then fails as patch 0001 makes it (the runtime logs the compiler's messages).
+  - js/bootstrap.js no longer makes the gradient program at start: only programs the game has
+    built are remembered. A program that fails to build throws in Phaser and is never remembered.
+  - The `emulator=1` key from 1.3.1 is gone.
+- tests/smoke: "a shader that doesn't compile fails its link (twice)". It runs in Vita3K too, with
+  the console's compiler and the patched vitaGL. tests/phaser4: remembered programs made ahead on
+  the second start (4 programs, 23 ms on desktop).

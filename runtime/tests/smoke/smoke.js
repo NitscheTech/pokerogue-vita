@@ -838,6 +838,28 @@ async function run() {
   });
 
   // ------------------------------------------------------------ WebGL
+  // A shader that doesn't compile fails its program's link, twice, without stopping the app: on the
+  // Vita, vitaGL's shader cache wrote the missing program out and crashed (1.3.1, patches/vitagl-0004).
+  await check("webgl: a shader that doesn't compile fails its link (twice)", () => {
+    const c = document.createElement("canvas");
+    const gl = c.getContext("webgl");
+    if (!gl) return "no context";
+    const link = () => {
+      const p = gl.createProgram();
+      for (const [type, src] of [[gl.VERTEX_SHADER, "attribute vec2 pos; void main() { gl_Position = vec4(pos, 0.0, 1.0); }"],
+        [gl.FRAGMENT_SHADER, "precision mediump float; void main() { gl_FragColor = pkrNotDeclared; }"]]) {
+        const s = gl.createShader(type);
+        gl.shaderSource(s, src);
+        gl.compileShader(s);
+        gl.attachShader(p, s);
+      }
+      gl.linkProgram(p);
+      return gl.getProgramParameter(p, gl.LINK_STATUS);
+    };
+    const a = link(), b = link();
+    while (gl.getError()) { /* (drained: the failed links may leave one) */ }
+    return a || b ? "linked: " + a + ", " + b : true;
+  });
   await check("webgl: shaders compile and link (with a Cg-reserved identifier)", () => {
     const c = document.createElement("canvas");
     c.width = 960; c.height = 544;

@@ -947,8 +947,6 @@ static void save_screenshot(const char *path) {
 //   gpuprofile=1                    every 10 s, GPU time per shader program for one frame ([gpu] lines)
 //   shaderfix=0                     the game's shaders as they are, without js/webgl.js's rewrites (to compare)
 //   precompile=0                    shader variants built only when first drawn, not ahead (to compare)
-//   emulator=1                      in Vita3K (tests/run_vita3k_page.sh): Phaser 4.3's gradient shape
-//                                   shader isn't made ahead (the emulator crashes on it; the console doesn't)
 //   bench=shaders                   dev builds: the shader benchmark (bench/) instead of the game; its log
 //                                   goes to the log server by itself, marked "shader benchmark" (also a
 //                                   mode of the start screen)
@@ -1120,8 +1118,6 @@ static void load_config_file(void) {
             g_cfg.fps30 = atoi(v) != 0;
         } else if (!strcmp(k, "fatal_wait")) {
             g_cfg.fatal_wait = atoi(v);
-        } else if (!strcmp(k, "emulator")) {
-            g_cfg.emulator = atoi(v) != 0;
         } else if (!strcmp(k, "osk")) {
             g_cfg.osk = atoi(v) != 0;
         } else if (!strcmp(k, "local") && v[0]) {
