@@ -2650,3 +2650,19 @@ The other three fixes for log322's black first battle frame:
   tweens, covers, emit, inputList | trimmed quads", plus updates, setup and texts installed for
   good, and no gamefix warnings. Battle timing wasn't measured on desktop, since the live game
   needs an account: the console's next log will show it.
+
+### 1.2.6 on the console: battles back to ~29 ms of JS (log335, runtime 1.2.6, 2026-12-19)
+- Waves 99-101 (island, end, construction site), 6 minutes. In battle the median p50 was 29.3 ms of JS
+  per frame, at 25-40 fps. log332 (1.2.5, the same game build) had 90-100 ms, at ~9 fps. Draw calls
+  were 15-23 per frame, and GPU time 11-17 ms per frame.
+- fastpath4: every group installed. gamefix: all live-game rules applied. The only rules not
+  applied are the five Phaser 3 pipeline rules, which are for the offline game.
+- Long frames came only at start-up. This was the first start after the update:
+  - the module graph compiled in 34.7 s;
+  - the game's sprite shader (program 2) and its variants were built at the title: a 5.8 s
+    frame, with one 1.35 s variant. This is the 1.2.3 "programs made ahead" step, which runs again
+    because Phaser 4.3's shader sources changed;
+  - setting up Continue took 9.6 s (species data registry, under the loading screen).
+  - After the first battle frame no frame went over 1 s.
+- Memory: heap 141-147 MB; GPU textures 80 MB after loading, then 53-57 MB; 3 collections, at most
+  1.4 s.
