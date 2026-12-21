@@ -1215,6 +1215,21 @@ async function run() {
   });
 
   // ------------------------------------------------------------ D-pad cursor for the game's windows (js/modal_nav.js)
+  await check("start cover: up from the game's loading scene to its first phase, with the loader's progress", async () => {
+    const rt = globalThis.__rt, N = globalThis.__native, saved = rt.renderer, native = N.bootCover, calls = [];
+    const battle = { phaseManager: { getCurrentPhase: () => phase } }, loading = { load: { totalToLoad: 10, progress: 0.43 } };
+    let phase = null;
+    N.bootCover = (t) => { calls.push(t); native(t); };
+    if (N.bootCover === native) return "can't watch bootCover";
+    rt.renderer = { game: { scene: { getScene: (k) => (k === "battle" ? battle : k === "loading" ? loading : null), scenes: [] } } };
+    try {
+      await nextFrame(); await nextFrame(); await nextFrame();
+      loading.load.progress = 1; await nextFrame(); await nextFrame();
+      phase = { phaseName: "SmokeFirstPhase" }; await nextFrame(); await nextFrame();
+      phase = null; await nextFrame(); await nextFrame(); // off for good
+      eq(calls, ["Starting PokeRogue\n\nGame data 43%", "Starting PokeRogue\n\nPreparing the game", null], "cover texts");
+    } finally { rt.renderer = saved; N.bootCover = native; native(null); }
+  });
   await check("modal_nav: D-pad over a form's fields and buttons, cross, circle, keyboard closed", async () => {
     const rt = globalThis.__rt;
     if (!rt.modalNav || typeof rt.onFormTextDone !== "function") return "js/modal_nav.js not loaded";

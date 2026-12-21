@@ -2918,3 +2918,18 @@ completed (listing after it: `v2/v` and `v2/f` 256 folders each, 50 fragment and
   LevelCapPhase 31.9 s, AttemptCapturePhase 24.3 s).
 - Long frames in play: 4.7 s once (`SHAPE_` shader built at its first draw, 4.5 s, at a capture),
   2.3 s and 1.8 s at the first wave (one a collection), 4.1 s leaving to the title.
+
+### Second start with the shader cache filled; a loading screen that stays up while the game starts (2026-12-21, fork 1.3.5 -> 1.3.6)
+- Second start of 1.3.5 on the console (build 509d7c0): 35 shader variants in 0.5 s (68.7 s without
+  the cache), `PKR_SPRITE_SINGLE` 177 ms and the field sprite program 359 ms (5.2 s each), 9 programs
+  made ahead in 651 ms. Title at 54 fps from t~64 s (t~161 s on 2026-12-21 with 1.3.3).
+- What is left of the start is the game's own work: script evaluated after 17.6 s, then frames of
+  5.5 s, 9.8 s (`initSpeciesDataRegistry`) and 4.4 s (the title's battle scene). The owner saw a
+  long black screen and the grey "Loading" coming back three times: the notice only comes 2.5 s
+  into a frame and goes with it, and between those frames the game's canvas is still black.
+- 1.3.6: from the frame the game's "loading" scene exists to its first phase, the loading screen
+  stays up ("Starting PokeRogue", the game's loader progress in percent, then "Preparing the
+  game"): drawn over each frame presented and from 0.4 s into a long one (main.c
+  `host_boot_cover`, js/bootstrap.js). Off after 5 minutes at the latest; `__rt.bootCover = false`.
+  It shortens nothing. Desktop, offline game: on and off logged once per start, the game's
+  picture intact after it; tests/smoke checks the texts (55/55). Not yet seen on a console.

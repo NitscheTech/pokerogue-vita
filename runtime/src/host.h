@@ -246,6 +246,7 @@ bool overlay_draw(void);
 void overlay_disable(void);
 bool overlay_active(void);
 void overlay_hud_draw(const char *text); // debug line over the game (top-right)
+void host_boot_cover(const char *text); // main.c: loading screen kept up while the game starts (NULL: off)
 void overlay_busy_draw(const char *text); // full-screen message during a long frame (caller swaps)
 void overlay_notice_draw(const char *text); // short line over the game (bottom-left)
 void overlay_blit_text(uint8_t *px, int W, int H, int x, int y, const char *text, int scale, const uint8_t rgba[4]);

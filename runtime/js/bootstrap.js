@@ -62,6 +62,34 @@
     rt.frameHooks.push(hook);
   }
 
+  // The game's start, covered (main.c host_boot_cover): from the frame its loading scene exists to
+  // its first phase (the login or title screen), the runtime's loading screen stays up, with how
+  // far the game's own loader is. Without it the console showed black, "Loading", black, "Loading"
+  // for most of a minute (fork log of 2026-12-21). Read-only for the game; only a game with a
+  // "loading" scene gets it; off after 5 minutes whatever happens, and by `__rt.bootCover = false`.
+  if (N.bootCover) {
+    let on = false, t0 = 0, shown = "";
+    const stop = () => { rt.frameHooks.splice(rt.frameHooks.indexOf(hook), 1); if (on) N.bootCover(null); on = false; };
+    const cover = () => {
+      const game = rt.renderer && rt.renderer.game, scenes = game && game.scene;
+      if (!scenes || typeof scenes.getScene !== "function") return;
+      const battle = scenes.getScene("battle"), loading = scenes.getScene("loading");
+      const pm = battle && battle.phaseManager;
+      const ph = pm ? (typeof pm.getCurrentPhase === "function" ? pm.getCurrentPhase() : pm.currentPhase) : null;
+      if (ph || rt.bootCover === false || (on && N.now() - t0 > 300000)) return stop();
+      if (!loading && !on) return;
+      if (!on) on = true, t0 = N.now();
+      const load = loading && loading.load;
+      const pct = load && load.totalToLoad > 0 && typeof load.progress === "number" && load.progress < 1 ? Math.floor(load.progress * 100) : -1;
+      const text = "Starting PokeRogue\n\n" + (pct >= 0 ? "Game data " + pct + "%" : "Preparing the game");
+      if (text !== shown) N.bootCover(shown = text);
+    };
+    const hook = () => {
+      try { cover(); } catch (e) { N.log("[busy] start cover stopped: " + e); stop(); }
+    };
+    rt.frameHooks.push(hook);
+  }
+
   // What the game waits in (only with a log): a line for each of the game's phases that lasted a
   // second or more, with its frames. Long frames have their own lines ([perf] slow frame, [stuck]);
   // this tells a wait at a good frame rate (a request, a load, a tween), which they don't show

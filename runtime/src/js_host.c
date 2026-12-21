@@ -1155,6 +1155,14 @@ static JSValue n_show_message(JSContext *ctx, JSValueConst this_val, int argc, J
     return JS_UNDEFINED;
 }
 
+// bootCover(text | null): the loading screen kept up, with this text, while the game starts (main.c)
+static JSValue n_boot_cover(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    const char *msg = JS_IsNull(argv[0]) || JS_IsUndefined(argv[0]) ? NULL : JS_ToCString(ctx, argv[0]);
+    host_boot_cover(msg);
+    JS_FreeCString(ctx, msg);
+    return JS_UNDEFINED;
+}
+
 // showLink(url, caption): a link the game opens, as a QR code over the game (dialogs.c)
 static JSValue n_show_link(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     const char *url = JS_ToCString(ctx, argv[0]);
@@ -1423,6 +1431,7 @@ static const JSCFunctionListEntry native_funcs[] = {
     JS_CFUNC_DEF("setPerfTag", 1, n_set_perf_tag),
     JS_CFUNC_DEF("parseRevived", 5, n_parse_revived),
     JS_CFUNC_DEF("showMessage", 1, n_show_message),
+    JS_CFUNC_DEF("bootCover", 1, n_boot_cover),
     JS_CFUNC_DEF("memoryUsage", 0, n_memory_usage),
     JS_CFUNC_DEF("imeOpen", 4, n_ime_open),
     JS_CFUNC_DEF("imePoll", 0, n_ime_poll),
