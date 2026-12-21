@@ -270,19 +270,20 @@ void overlay_present(const char *msg) {
     if (overlay_draw()) plat_swap();
 }
 
-// Draws an RGBA image centred on the screen over a dimmed game frame (the built-in keyboard).
+// Draws an RGBA image centred on the screen over a dimmed game frame (the built-in keyboard), or
+// over what is there as it is (`dim` false: the start screen).
 // `changed` re-uploads the pixels. Returns the image's top-left corner in screen pixels.
-void overlay_image_draw(const uint8_t *rgba, int iw, int ih, bool changed, int *ox, int *oy) {
+void overlay_image_draw(const uint8_t *rgba, int iw, int ih, bool dim, bool changed, int *ox, int *oy) {
     static GLuint tex, dim_tex;
     int w, h;
     begin_draw(&w, &h);
     if (!dim_tex) {
-        static const uint8_t dim[4] = {0, 0, 0, 140};
-        upload(&dim_tex, dim, 1, 1);
+        static const uint8_t shade[4] = {0, 0, 0, 140};
+        upload(&dim_tex, shade, 1, 1);
     }
     if (changed || !tex) upload(&tex, rgba, iw, ih);
     textbox full = {.tex = dim_tex, .w = w, .h = h}, img = {.tex = tex, .w = iw, .h = ih};
-    draw_box(&full, 0, 0, w, h);
+    if (dim) draw_box(&full, 0, 0, w, h);
     *ox = (w - iw) / 2, *oy = (h - ih) / 2;
     draw_box(&img, *ox, *oy, w, h);
     end_draw();

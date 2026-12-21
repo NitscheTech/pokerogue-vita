@@ -928,6 +928,7 @@ static void save_screenshot(const char *path) {
 //   log=1                           write log.txt (player builds; debug builds always do)
 //   audiokeep=10                    MB of decoded cries and sounds kept (audio.c; 0: none)
 //   gamefix=0                       the game's code exactly as it is, without gamefix.c's rewrites
+//   autostart=0                     the start screen waits; default: the last choice starts after 3 s
 //   fps30=1                         30 fps lock: a frame every other vblank (also on the start screen,
 //                                   and L + R + SQUARE in game)
 //   starthold=0                     Vita: START as it is pressed, and no "submit" on holding it
@@ -1118,6 +1119,8 @@ static void load_config_file(void) {
 #endif
         } else if (!strcmp(k, "fps30")) {
             g_cfg.fps30 = atoi(v) != 0;
+        } else if (!strcmp(k, "autostart")) {
+            g_cfg.no_autostart = atoi(v) == 0;
         } else if (!strcmp(k, "starthold")) {
             g_cfg.no_start_hold = atoi(v) == 0;
         } else if (!strcmp(k, "fatal_wait")) {
@@ -1167,9 +1170,9 @@ static void relaunch(JSContext *ctx, int argc, char **argv) {
     host_call_rt(ctx, "flushStorage", 0, NULL);
     char path[600];
     snprintf(path, sizeof path, "%s/relaunch.txt", g_cfg.data_dir);
-    FILE *f = g_relaunch_to_start ? NULL : fopen(path, "w");
+    FILE *f = fopen(path, "w");
     if (f) {
-        fputs(g_cfg.local_dir ? "offline" : "online", f);
+        fputs(g_relaunch_to_start ? "start" : g_cfg.local_dir ? "offline" : "online", f);
         fclose(f);
     }
     host_log(g_relaunch_to_start ? "[app] restarting to the start screen" : "[app] restarting (the game asked to reload the page)");
@@ -1179,7 +1182,8 @@ static void relaunch(JSContext *ctx, int argc, char **argv) {
     g_relaunch = false;
 }
 
-// After a relaunch: the mode to go back to ("online"/"offline"), or "" for the start screen.
+// After a relaunch: the mode to go back to ("online"/"offline"), or "start" for the start screen
+// (without starting by itself: loading the game just failed). "" on an ordinary start.
 static void relaunch_mode(char *out, size_t n) {
     char path[600];
     snprintf(path, sizeof path, "%s/relaunch.txt", g_cfg.data_dir);
@@ -1243,13 +1247,15 @@ int main(int argc, char **argv) {
         g_cfg.local_dir = offline_dir;
         g_cfg.base_url = LOCAL_ORIGIN "/";
     }
+    bool autostart = !again[0]; // only the first time the start screen shows
     while (!g_cfg.local_dir && !g_cfg.force_online && strcmp(again, "online")) {
 #ifdef PKR_DEBUG
         bool bench_ok = bench_available();
 #else
         bool bench_ok = false;
 #endif
-        int choice = launcher_run(have_offline, offline_version, bench_ok, launcher_poll);
+        int choice = launcher_run(have_offline, offline_version, bench_ok, autostart, launcher_poll);
+        autostart = false;
         if (choice < 0) return 0;
         if (choice == 0) {
             if (net_connected()) break;

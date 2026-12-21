@@ -27,7 +27,7 @@ Homebrew**. Builds are marked unsafe so they can raise the CPU clock.
    ```
 3. In VitaShell, open `ux0:data/`, press ✕ on the .vpk, install it, and accept the permissions prompt.
 4. Logs are written to `ux0:data/pokerogue/log.txt` (dev builds; a player build only with `log=1`
-   in `ux0:data/pokerogue/config.txt` or the start screen's "Write a log" toggle, see "Debug
+   in `ux0:data/pokerogue/config.txt` or the start screen's "Protokoll schreiben" setting, see "Debug
    features" below):
    ```bash
    curl ftp://VITA_IP:1337/ux0:/data/pokerogue/log.txt -o log.txt
@@ -152,7 +152,7 @@ control channel (`ux0:data/pokerogue/control.txt` on the Vita, read every frame)
 profiler, the debug line, the watchdog thread, `<data>/debug.js` and config.txt's debugging options
 (`url`, `frames`, `interrupt`, `hud`, `profile`, `sample`, `profile_rate`, `sample_ms`, `nettrace`).
 A player build writes no log and its JS `console.*` does nothing, unless `log=1` is in config.txt
-(for a bug report): the start screen's "Write a log (log.txt)" toggle (player builds only) sets it,
+(for a bug report): the start screen's "Protokoll schreiben (log.txt)" setting (player builds only) sets it,
 and turned on there it starts the log at once. `-DPKR_DEBUG=OFF` builds the player variant on the desktop for testing.
 
 **Releases for players:** set `runtime/VERSION` to the release's version (1.1), write the notes as
@@ -209,9 +209,16 @@ The game's text fields are HTML `<input>` elements over the canvas; `js/input.js
 - Compiled game code is cached in `<data>/bytecode/` (key: URL, source, QuickJS version). On the
   desktop a cache hit loads 4-6x faster than compiling.
 
+## Start screen (the fork's own)
+`runtime/src/launcher.c`: the first page has only "Spielen" (online), "Offline spielen" (when the
+offline game is installed) and "Einstellungen"; everything else is on the settings page. The last
+choice (`<data>/launcher.txt`) starts by itself after 3 s; any button or touch stops the countdown.
+It never does so on the first start, after a message (no Wi-Fi) or after "Back to the start
+screen". `autostart=0` in config.txt or "Direkt starten" on the settings page turns it off.
+
 ## Offline game (local mode)
 The start screen (`runtime/src/launcher.c`) chooses between the live site and an offline build of
-PokeRogue in `<data>/game/`; if none is installed it offers to download one
+PokeRogue in `<data>/game/`; if none is installed its settings page offers to download one
 (`runtime/src/offline_install.c`: GitHub release API, resumable download to `game.zip.part`,
 renamed to `<data>/game.zip`). The game is played straight from the zip (miniz, `net.c`):
 unpacking its 34,000 files ran at ~0.1 MB/s on the Vita's memory card. An unpacked folder in
@@ -290,12 +297,11 @@ without a copy.
   server by itself, as kind `bench` ("benchmark" in the list) with "| shader benchmark" after the
   build. Remove the line to play again. Since 0.89 it is also a mode of the start screen
   ("Shader benchmark", shown when the build carries `bench/`), next to online and offline.
-- Start screen of debug builds (dev and profiling builds, the desktop; 0.89): below the modes,
+- Settings page of the start screen in debug builds (dev and profiling builds, the desktop; 0.89):
   toggles for config.txt's on/off options (gamefix, shaderfix, precompile, sample, hud,
-  gpuprofile, plainshaders, nettrace). D-pad (left/right between the two columns) and cross, or
-  touch; a switch is written to config.txt at once (other lines are kept) and applies to the run
-  that starts next, since all of them are read after the start screen. Player builds show only
-  the modes.
+  gpuprofile, plainshaders, nettrace) and the shader benchmark. A switch is written to config.txt
+  at once (other lines are kept) and applies to the run that starts next, since all of them are
+  read after the start screen. Player builds show only the direct start, the 30 fps lock and the log.
 
 ## Memory: texture eviction
 Phaser never frees textures. When GPU texture memory exceeds 64 MB, image-backed textures not drawn
