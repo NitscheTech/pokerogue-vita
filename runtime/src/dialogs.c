@@ -312,7 +312,7 @@ void link_frame(const plat_gamepad *pad) {
 
 bool link_draw(void) {
     if (mode == D_NONE || !img) return false;
-    overlay_image_draw(img, img_w, img_h, dirty, &img_x, &img_y);
+    overlay_image_draw(img, img_w, img_h, true, dirty, &img_x, &img_y);
     dirty = false;
     return true;
 }

@@ -46,7 +46,7 @@ for s in "${SCENARIOS[@]}"; do
   dir=$OUT/$name
   rm -rf "$dir"; mkdir -p "$dir"
   ln "$ZIP" "$dir/game.zip" 2>/dev/null || cp "$ZIP" "$dir/game.zip"
-  printf 'fps30=0\nsample=0\n%s\n' "$conf" > "$dir/config.txt"
+  printf 'fps30=0\nsample=0\nautostart=0\n%s\n' "$conf" > "$dir/config.txt"
   echo offline > "$dir/launcher.txt"
   case "$snap" in
     "") ;;

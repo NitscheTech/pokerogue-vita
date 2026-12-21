@@ -2845,3 +2845,16 @@ wave 66 in the log above). Offline game 5eeb052 (Phaser 4.3.0) on the desktop ru
 - Expected on the Vita, not measured: about 30 ms of desktop time is roughly 0.4-0.5 s of the 1.5 s
   frame (13-18x), with one box (about 5 ms desktop, some 0.08 s) moving to each later send-out.
   `genPartyMember` and the movesets, the larger part, are unchanged.
+
+### A slim start screen that starts the last choice by itself (fork, 2026-12-21; desktop only, not yet run on a console)
+The owner wants the original game with a fast, light launcher of their own. The start screen (launcher.c)
+now shows only "Spielen", "Offline spielen" (if installed) and "Einstellungen"; options, the offline
+download and the benchmark moved to the settings page. The last choice starts after 3 s unless a
+button or touch stops the countdown (`autostart=0` turns it off). Not on the first start, after a
+message, or after "Back to the start screen" (relaunch.txt now says "start"), so a failed load can't
+go round and round. Desktop: checked with the control channel (first start, countdown, stopped
+countdown, relaunch to the start screen, autostart=0, offline game listed, player build's settings).
+The start screen itself was never the slow part: the waits after it are the game's code. In the
+1.3.3 console log (first start of that build) about 105 s passed between the choice and the end of the
+title's 30.8 s shader frame, 21.3 s of it compiling the game's modules. No log of a second start
+on that console exists yet, so how long an ordinary start takes is not known.

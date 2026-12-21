@@ -29,6 +29,8 @@ typedef struct {
                              // button press (default 120; 0: not shown, as in the Vita3K boot check)
     bool fps30;              // config.txt fps30=1: a frame every other vblank (30 fps), steadier than
                              // 30-45 (start screen toggle; L + R + SQUARE in game)
+    bool no_autostart;       // config.txt autostart=0: the start screen waits instead of starting the last
+                             // choice after 3 s
     bool no_start_hold;      // config.txt starthold=0: START reaches the game as it is pressed. Default: a
                              // short press is START when released, held 0.45 s it is the game's "submit"
                              // (the DualShock touchpad click, which the Vita has no button for)
@@ -249,11 +251,11 @@ void overlay_hud_draw(const char *text); // debug line over the game (top-right)
 void overlay_busy_draw(const char *text); // full-screen message during a long frame (caller swaps)
 void overlay_notice_draw(const char *text); // short line over the game (bottom-left)
 void overlay_blit_text(uint8_t *px, int W, int H, int x, int y, const char *text, int scale, const uint8_t rgba[4]);
-void overlay_image_draw(const uint8_t *rgba, int w, int h, bool changed, int *ox, int *oy);
+void overlay_image_draw(const uint8_t *rgba, int w, int h, bool dim, bool changed, int *ox, int *oy);
 void overlay_rgba_at(int slot, const uint8_t *rgba, int w, int h, bool changed, float x, float y, float dw, float dh);
 void gl_game_to_screen(float gx, float gy, float *sx, float *sy, float *scale);
 void host_frame_drawn(void); // screenshots from screens outside the game loop
-int launcher_run(bool offline_ok, const char *offline_version, bool bench_ok, void (*poll)(bool *quit)); // 0 online, 1 offline, 4 benchmark, -1 quit
+int launcher_run(bool offline_ok, const char *offline_version, bool bench_ok, bool autostart, void (*poll)(bool *quit)); // 0 online, 1 offline, 4 benchmark, -1 quit
 void config_set(const char *key, const char *value); // key=value in config.txt (main.c)
 bool fields_draw(void); // the game's text input fields (js/input.js -> __native.setFieldOverlays)
 void fields_set(int n);
@@ -290,7 +292,7 @@ int dialog_choice_poll(void); // the option chosen (reported once), else -1
 // Restarts the app (location.reload), straight back into the online or offline game.
 void plat_relaunch(int argc, char **argv);
 extern bool g_relaunch;
-extern bool g_relaunch_to_start; // without relaunch.txt: the start screen comes up
+extern bool g_relaunch_to_start; // the start screen comes up, and waits for a choice
 const char *host_version_string(void);  // "PokeRogue Vita 0.18 (abc1234)"
 
 // Bytes held by decoded-image objects: compressed files kept, and decoded pixels currently alive.

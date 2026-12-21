@@ -264,7 +264,7 @@ bool osk_draw(void) {
     if (!osk_active()) return false;
     bool changed = dirty;
     if (dirty) render(), dirty = false;
-    overlay_image_draw(img, IMG_W, IMG_H, changed, &img_x, &img_y);
+    overlay_image_draw(img, IMG_W, IMG_H, true, changed, &img_x, &img_y);
     return true;
 }
 
