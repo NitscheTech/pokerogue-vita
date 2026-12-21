@@ -2855,6 +2855,6 @@ message, or after "Back to the start screen" (relaunch.txt now says "start"), so
 go round and round. Desktop: checked with the control channel (first start, countdown, stopped
 countdown, relaunch to the start screen, autostart=0, offline game listed, player build's settings).
 The start screen itself was never the slow part: the waits after it are the game's code. In the
-1.3.3 console log (first start of that build) about 105 s passed between the choice and the end of the
+1.3.3 console log (first start of that build) about 100 s passed between the choice and the end of the
 title's 30.8 s shader frame, 21.3 s of it compiling the game's modules. No log of a second start
 on that console exists yet, so how long an ordinary start takes is not known.
