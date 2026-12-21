@@ -2896,3 +2896,25 @@ card). The log covers the start to the title screen only; no battle, no `[phase]
   gamefix rule applied, no warning) end at the title screen: no wave was played, so the trainer
   start (1.3.4) and the wait after trainer and shop are still unmeasured on a console. `[phase]`
   lines work there ("LoginPhase: 3.6 s, 1 frames, then TitlePhase").
+
+### Fork 1.3.5, first start with the repaired shader cache, waves 96-101 (log of 2026-12-21, build 509d7c0)
+PCH-1004, 594 s, online, game build index-B2D-_Wkn. First start of 1.3.5: the cache folders were
+completed (listing after it: `v2/v` and `v2/f` 256 folders each, 50 fragment and 14 vertex files).
+- Start: 60 s on the start screen, script evaluated after 18.5 s, frames of 4.4 s, 10.6 s
+  (`initSpeciesDataRegistry`), 4.1 s and 3.9 s under the loading screen, then one of 104 s:
+  `PKR_FIELD_SPRITE_SINGLE...` "built at its first draw" in 83.4 s (5.1-5.3 s in every earlier
+  log; not explained, the first compile that also wrote the cache), 35 variants in 94.3 s. Title
+  at 50 fps from t~267 s. The owner reports the next start: shaders not built again, but a very
+  long black screen after the scripts load and the grey loading screen coming back several times
+  (that log is not in yet; the grey screen is the runtime's notice on a frame of 3 s or more).
+- Play, waves 96-101 (forest, three double battles; then meadow), all wild: no trainer, so 1.3.4's
+  trainer start is still unmeasured. Forest: 17-29 fps, JS p50 30-39 ms, GPU up to 28 ms per
+  frame; meadow, single: 36-40 fps, JS p50 23-25 ms. (Waves 63-69 on 2026-12-19: median 43.5 fps.)
+- `[phase]` lines, after the reward shop: `NextEncounterPhase` 5.7-6.2 s in each of the four wild
+  waves, 132-172 frames. Nothing else waits between the shop and the next command menu, and no
+  frame of a second or more falls in it. So the wait the owner sees after a shop is this phase at
+  ~26 fps; whether its length follows the frame rate (155 frames are 2.6 s at 60 fps) or a load
+  is not settled. Other long phases are the player's (prompts: CheckSwitchPhase 25.6 s,
+  LevelCapPhase 31.9 s, AttemptCapturePhase 24.3 s).
+- Long frames in play: 4.7 s once (`SHAPE_` shader built at its first draw, 4.5 s, at a capture),
+  2.3 s and 1.8 s at the first wave (one a collection), 4.1 s leaving to the title.
