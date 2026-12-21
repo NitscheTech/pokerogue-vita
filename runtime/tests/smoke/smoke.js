@@ -732,6 +732,23 @@ async function run() {
     document.cookie = "smoke=yes; path=/";
     if (!document.cookie.includes("smoke=yes")) return "cookie not set: " + document.cookie;
   });
+  await check("storage: the game's Gamepad Support setting is stored as on, the rest of the settings untouched", async () => {
+    const rt = globalThis.__rt, before = localStorage.getItem("settings");
+    const off = '{"meta":{"gameVersion":"1"},"audio":{"enableAudio":false},"gamepad":{"activeIndex":2,"enabled":false},"general":{"enableTouchControls":false}}';
+    try {
+      localStorage.setItem("settings", off);
+      eq(localStorage.getItem("settings"), off.replace('"enabled":false', '"enabled":true'), "switched off");
+      const on = off.replace('"enabled":false', '"enabled":true');
+      localStorage.setItem("settings", on); eq(localStorage.getItem("settings"), on, "on");
+      localStorage.setItem("settings", "not json \"enabled\":false"); eq(localStorage.getItem("settings"), "not json \"enabled\":false", "not JSON");
+      localStorage.setItem("other", off); eq(localStorage.getItem("other"), off, "another key");
+      rt.keepGamepadSupport = false;
+      localStorage.setItem("settings", off); eq(localStorage.getItem("settings"), off, "with the switch off: as the game wrote it");
+    } finally {
+      delete rt.keepGamepadSupport; localStorage.removeItem("other");
+      if (before === null) localStorage.removeItem("settings"); else localStorage.setItem("settings", before);
+    }
+  });
   await check("storage: saved to the data folder by the writer thread", () => {
     const N = globalThis.__native, file = N.baseURL && String(N.baseURL).startsWith("https://offline.invalid") ? "localStorage-offline.json" : "localStorage.json";
     localStorage.setItem("smoke-saved", "on the card");
@@ -1218,8 +1235,10 @@ async function run() {
     let handler = h;
     // (A phase for js/bootstrap.js's [phase] lines too: expect-log.txt has the line it must log.)
     let phase = { phaseName: "SmokeWaitPhase" };
+    // (And an input controller with the game's Gamepad Support switched off: js/bootstrap.js puts it back.)
+    const inputController = { gamepadSupport: false, setGamepadSupport(on) { this.gamepadSupport = on; } };
     const battle = { ui: { getHandler: () => handler, overlayActive: false }, tweens: { getTweensOf: () => [] },
-      phaseManager: { getCurrentPhase: () => phase } };
+      phaseManager: { getCurrentPhase: () => phase }, inputController };
     setTimeout(() => { phase = { phaseName: "SmokeNextPhase" }; }, 1100);
     const saved = rt.renderer;
     rt.renderer = { game: { scene: { getScene: (k) => (k === "battle" ? battle : null), scenes: [] } } };
@@ -1245,7 +1264,10 @@ async function run() {
       handler = { active: true }; await nextFrame(); await nextFrame();
       eq(tinted(), [], "tint removed when the window closes");
       await sleep(1300); // the first phase has ended: its line is logged
-    } finally { rt.renderer = saved; }
+      eq(inputController.gamepadSupport, true, "the game's Gamepad Support is put back on");
+      rt.keepGamepadSupport = false; inputController.gamepadSupport = false; await sleep(700);
+      eq(inputController.gamepadSupport, false, "left alone with the switch off");
+    } finally { rt.renderer = saved; delete rt.keepGamepadSupport; }
   });
 
   // ------------------------------------------------------------ connection lost (last: it leaves its dialog open)

@@ -2865,3 +2865,34 @@ card). The log covers the start to the title screen only; no battle, no `[phase]
 - Memory at the title: heap 126 MB, JS 45 MB, GPU textures 63 MB (peak 79), video pool 18.3 of 95 MB free.
 - The second log (14 lines) ends on the start screen after `precompile` was switched 0/1/0/1 there;
   no game was started. Nothing in it tells a crash from closing the app.
+
+### The shader cache never worked on the fork owner's console: its folders were half made (2026-12-21, fork 1.3.5)
+- Listing of `ux0:data/pokerogue/shader-cache` (2026-12-21, 91 of 118 GB free): `v2/v/00`..`v2/v/ED`
+  (238 folders), `v2/f` empty with no folders, 14 `.gxp` files, all vertex shaders, none of 0 bytes.
+  Every start compiled every fragment shader again (logs of 2026-12-19 and -21, builds 44b0e09 and
+  7c56823: `PKR_SPRITE_SINGLE` 5.1-5.3 s, 35 variants in 67-69 s, 60 fps at the title after ~160 s).
+- Cause: vitaGL makes its 512 folders at the first start and takes `v/00` being there for all of
+  them. The first start here was closed while they were being made (the owner saw a black screen),
+  and from then on the missing ones were never made; a cache file in a missing folder can't be
+  created, and the write fails silently.
+- Fix: patches/vitagl-0005: the folders are complete when the last one made (`f/FF`) is there;
+  otherwise all are made again (existing ones just fail to be made). A console in this state
+  repairs itself at the next start. Not yet run on a console: expected there, a first start as
+  slow as before, then starts with the shaders loaded from the card (upstream: 35 variants in 3.7 s).
+- `scripts/build_vita_vitagl.sh` skipped the build whenever the library was there, so a merge that
+  brought a vitaGL patch kept the old library in a local tree (the fork's local 1.3.3 and 1.3.4
+  builds of 2026-12-19 lacked patch 0004). It now rebuilds when a patch is newer than the library.
+
+### The game's "Gamepad Support" setting locked the console out (2026-12-21, fork 1.3.5)
+- The owner switched Settings > Gamepad > Gamepad Support off; from then no button did anything
+  (`InputsController.gamepadButtonDown` returns early without `gamepadSupport`), across restarts:
+  the setting is `settings` -> `gamepad.enabled` in localStorage.json. Nothing else reaches the
+  game here (no keyboard; the game's touch buttons are HTML the runtime doesn't draw), so it was
+  undone by editing the file over USB.
+- Now: js/storage.js stores and loads that one value as on (also from the .bak), and js/bootstrap.js
+  puts the running game's switch back within half a second (`inputController.setGamepadSupport`).
+  `__rt.keepGamepadSupport = false` gives the game's behaviour. tests/smoke checks both (54/54).
+- The two 1.3.4 logs of that evening (219 s and 474 s, game build battle-scene-BGSwRGDZ, every
+  gamefix rule applied, no warning) end at the title screen: no wave was played, so the trainer
+  start (1.3.4) and the wait after trainer and shop are still unmeasured on a console. `[phase]`
+  lines work there ("LoginPhase: 3.6 s, 1 frames, then TitlePhase").

@@ -41,6 +41,27 @@
     rt.frameHooks.push(hook);
   }
 
+  // The game's "Gamepad Support" setting, switched off, makes its input controller ignore every
+  // button, and nothing else reaches the game here (js/storage.js keepGamepad has the story). The
+  // setting is stored as on; this puts the running game's switch back, checked twice a second, by
+  // the scene's inputController.gamepadSupport / setGamepadSupport. Any error stops it.
+  {
+    let n = 0;
+    const guard = () => {
+      if (++n % 30 || rt.keepGamepadSupport === false) return;
+      const game = rt.renderer && rt.renderer.game, s = game && game.scene.getScene("battle");
+      const ic = s && s.inputController;
+      if (ic && ic.gamepadSupport === false && typeof ic.setGamepadSupport === "function") {
+        ic.setGamepadSupport(true);
+        N.log("[input] the game's Gamepad Support was switched off: back on");
+      }
+    };
+    const hook = () => {
+      try { guard(); } catch (e) { rt.frameHooks.splice(rt.frameHooks.indexOf(hook), 1); N.log("[input] Gamepad Support guard stopped: " + e); }
+    };
+    rt.frameHooks.push(hook);
+  }
+
   // What the game waits in (only with a log): a line for each of the game's phases that lasted a
   // second or more, with its frames. Long frames have their own lines ([perf] slow frame, [stuck]);
   // this tells a wait at a good frame rate (a request, a load, a tween), which they don't show
