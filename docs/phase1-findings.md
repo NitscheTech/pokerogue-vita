@@ -2845,3 +2845,23 @@ wave 66 in the log above). Offline game 5eeb052 (Phaser 4.3.0) on the desktop ru
 - Expected on the Vita, not measured: about 30 ms of desktop time is roughly 0.4-0.5 s of the 1.5 s
   frame (13-18x), with one box (about 5 ms desktop, some 0.08 s) moving to each later send-out.
   `genPartyMember` and the movesets, the larger part, are unchanged.
+
+### Fork 1.3.3, second start on the owner's console: shaders compiled again, as on the first (logs of 2026-12-21, build 44b0e09)
+PCH-1004, 186 s, online, game build as on 2026-12-19 (index-D7MBQsAC, compiled code loaded from the
+card). The log covers the start to the title screen only; no battle, no `[phase]` lines (1.3.3).
+- 60 fps at the title (JS p50 11.8 ms) only from t=161 s. Before that:
+  - 10.6 s frame at t~35 s: `initializeGame` -> `initSpeciesDataRegistry` (`initGenerationOne`,
+    `initPreEvolutions` in the samples), under the loading screen; watchdog "stuck for 6 s in
+    promise jobs".
+  - 21.2 s frame at t~80 s (first frame with the title's sprites): `PKR_SPRITE_SINGLE` built in
+    5229 ms and `PKR_FIELD_SPRITE_SINGLE...` in 5211 ms "at its first draw", 9 programs "made ahead"
+    in 8462 ms, a 976 ms collection; watchdog "stuck for 5 s in game frame".
+  - 35 shader variants precompiled in 68.7 s (0.3-3.0 s each), 5-7 fps at the title meanwhile.
+- These are the first start's numbers again (2026-12-19: 5140 and 5106 ms, 67.3 s for the 35), where
+  the upstream console loads the same variants from vitaGL's shader cache in 17-35 ms each (log320,
+  log322: 33 in 3.7 s). So on this console `<data>/shader-cache` is not being used: empty, not
+  writable, or its entries don't match. Not known which; the log has no line about the cache.
+  To check: the folder's contents on the card (512 folders, a file per compiled shader).
+- Memory at the title: heap 126 MB, JS 45 MB, GPU textures 63 MB (peak 79), video pool 18.3 of 95 MB free.
+- The second log (14 lines) ends on the start screen after `precompile` was switched 0/1/0/1 there;
+  no game was started. Nothing in it tells a crash from closing the app.
