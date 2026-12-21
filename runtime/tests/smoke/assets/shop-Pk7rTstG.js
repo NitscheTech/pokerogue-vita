@@ -1,0 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Pokemon.getCompatibleTms and the start of SelectModifierPhase.start (Pagefault Games) as the game's
+// bundler emits them, for the smoke test of src/gamefix.c.
+export function makeShop(applyChallenges,Ra){return{Pokemon:class{getCompatibleTms(e=!1,t=!1,n=!1){let r=new Set(this.species.getTms(this.getFormKey()));return this.fusionSpecies&&this.fusionSpecies.getTms(this.getFusionFormKey()??void 0).forEach(e=>r.add(e)),applyChallenges(25,this,r),e&&this.moveset.forEach(e=>r.delete(e.moveId)),t&&this.getLevelMoves({includeEvolutionMoves:!0,includeRelearnerMoves:!0}).forEach(e=>r.delete(e[1])),n&&this.usedTMs.forEach(e=>r.delete(e)),Array.from(r)}},Phase:class{start(e){this.isCopy||Ra(e,this.getPoolType(),this.rerollCount);let t=this.getModifierCount();this.typeOptions=this.getModifierTypeOptions(t);return this.typeOptions}}}}

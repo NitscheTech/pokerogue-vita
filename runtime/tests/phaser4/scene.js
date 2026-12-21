@@ -8,6 +8,7 @@
 // the fast paths on and off, two frames each; the frames must match call for call. Logs
 // "[test] PASS/FAIL" lines and "[test] DONE ...".
 import * as Phaser from "./phaser4.js";
+import * as partyChunk from "./partyslots-Pk7rTstJ.js"; // a chunk: src/gamefix.c rewrites it
 
 // The game's bundle assigns window.Phaser the same way; the runtime patches Phaser the moment it is
 // assigned (js/bootstrap.js).
@@ -775,6 +776,61 @@ async function run() {
       else if (!vitagl && (diff || lit < 5000)) detail = "pixels: " + diff + " differ, " + lit + " lit";
     }
     report("phaser4: a DynamicTexture keeps one GPU texture and draws the same", !detail, detail);
+  }
+  // js/core.js __pkrPartySlot (gamefix.c "party slots kept"): the party screen's slots given back at
+  // the next opening look as the game's code makes them, whatever changed in between, and one whose
+  // Pokemon changed, or that the screen left changed, is made again.
+  {
+    const text = await (await fetch("./partyslots-Pk7rTstJ.js")).text();
+    const plain = new Function(text.replace(/export function/g, "function") + "\nreturn { makeParty };")();
+    const GP = [Phaser.GameObjects.Container, Phaser.GameObjects.Sprite, Phaser.GameObjects.Image, Phaser.GameObjects.Text].map((c) => c.prototype);
+    for (const p of GP) p.setPositionRelative = function (e, t, n) { return this.setPosition(e.x + e.width * (0.5 - 0.5 - e.originX + 0.5 - 0.5) + t, e.y - e.height * e.originY + n); };
+    const X = { MODIFIER_TRANSFER: 4, DISCARD: 5, TM_MODIFIER: 6, EVOLUTION_ITEM_MODIFIER: 7, FORM_CHANGE_ITEM_MODIFIER: 8 };
+    const mon = (i) => ({ name: "Mon" + i, nick: "Nickname" + i, hp: 50 + i, max: 100, level: 10 + i, gender: i % 3 - 1, shiny: i === 2, variant: 1, fusionVariant: 0, fused: i === 3, status: null,
+      isFusion() { return this.fused; }, getNameToRender() { return this.nick; }, getGender() { return this.gender; }, isShiny() { return this.shiny; }, isDoubleShiny() { return this.shiny && this.fused; },
+      getBaseVariant() { return this.variant; }, getVariant() { return this.variant; }, getHpRatio() { return Math.round(this.hp / this.max * 100) / 100; }, getMaxHp() { return this.max; },
+      getIconAtlasKey: () => "atlas", getIconId: () => "f0", getFusionIconAtlasKey: () => "atlas", getFusionIconId: () => "f1", getMoveset: () => [], isTmCompatible: () => true,
+      isEvolutionItemCompatible: () => false, isFormChangeItemCompatible: () => false });
+    const make = (mod) => {
+      const party = [0, 1, 2, 3, 4, 5].map(mon);
+      const v = Object.assign(Object.create(scene), { currentBattle: { double: false, getBattlerCount() { return this.double ? 2 : 1; } }, getPlayerParty: () => party, getMaxExpLevel: () => 14, uiTheme: 0 });
+      const addText = (x, y, t, style) => scene.add.text(x, y, t, { fontFamily: "monospace", fontSize: 48, color: style === 2 ? "#f00000" : "#f8f8f8", padding: { top: 2, bottom: 16 } }).setScale(1 / 6).setShadow(4, 5, "#404040");
+      const tint = (n) => 0x100000 * (n + 1);
+      const { PartyUiHandler, Icons } = mod.makeParty(Phaser, v, { PARTY: 1, PARTY_RED: 2, MESSAGE: 3 }, X, (k) => k, ["NONE", "POISON", "BURN"], { t: (k) => k }, addText,
+        (g) => (g < 0 ? "" : g ? "F" : "M"), (g, s) => (g ? "#f89890" : "#40c8f8"), tint);
+      // the scene class: its icon method (and the marker its rule adds)
+      const ip = Icons.prototype;
+      for (const k of Object.getOwnPropertyNames(ip)) if (k !== "constructor") v[k] = ip[k];
+      const icons = { icons: new Map(), up: 0, getCurrentOffset(m) { return -m * this.up; },
+        addOrUpdate(i, mode) { const e = this.icons.get(i); if (e && e.mode === mode) return; const restY = e ? e.restY : i.y; this.icons.set(i, { mode, restY }); i.y = restY + this.getCurrentOffset(mode); } };
+      const box = scene.add.container(0, 0).setVisible(false), slots = scene.add.container(0, 0);
+      box.add(slots);
+      const h = Object.assign(new PartyUiHandler(), { partyContainer: box, partySlotsContainer: slots, partySlots: [], iconAnimHandler: icons, partyUiMode: 0, cursor: 0, lastCursor: 0, tmMoveId: 1, modifierItemId: 1, partyCancelButton: { select() {} } });
+      return { h, v, party, icons, box };
+    };
+    const describe = (o) => [o.type, o.name, o.x, o.y, o.scaleX, o.scaleY, o.originX, o.originY, o.displayOriginX, o.displayOriginY, o.alpha, o.visible, o.tintTopLeft, !!o.selected, !!o.transfer, !!o.displayList,
+      o.preUpdate ? scene.sys.updateList._active.includes(o) || scene.sys.updateList._pending.includes(o) : "", o.type === "Text" ? [o._text, o.width, o.height, JSON.stringify(o.style.toJSON())] : o.texture ? o.texture.key + "/" + o.frame.name : ""].join() +
+      (o.list ? "[" + o.list.map(describe).join("\n") + "]" : "");
+    const steps = [["same"], ["hp", (p) => { p[0].hp -= 9; }], ["fainted", (p) => { p[1].hp = 0; }], ["status", (p) => { p[2].status = { effect: 1 }; }], ["cured", (p) => { p[2].status = null; }], ["long name", (p) => { p[3].nick = "Averyveryverylongnickname."; }],
+      ["level", (p) => { p[4].level = 15; }], ["order", (p) => { p.push(p.shift()); }], ["released", (p) => { p.splice(2, 1, mon(7)); }], ["variant", (p) => { for (const m of p) m.variant = 2; }],
+      ["icons up", (p, o) => { o.icons.up = 1; }], ["double", (p, o) => { o.v.currentBattle.double = true; }], ["transfer", (p, o) => { o.h.partyUiMode = 4; }], ["TM", (p, o) => { o.h.partyUiMode = 6; }], ["evolution", (p, o) => { o.h.partyUiMode = 7; }], ["back", (p, o) => { o.h.partyUiMode = 0; }]];
+    const a = make(partyChunk), b = make(plain), bad = [];
+    const n0 = globalThis.__pkrPartyStats(), lists = scene.children.list.length;
+    const each = (o, name) => { o.h.populatePartySlots(); const d = o.h.partySlots.map(describe).join("\n"); // then as a player leaves it: another slot picked, one marked for a swap, a text changed
+      o.h.partySlots[o.h.cursor].deselect(); o.h.partySlots[1].select(); o.h.partySlots[2].setTransfer(true); if (name === "level") o.h.partySlots[5].slotDescriptionLabel.setText("able").setVisible(true); o.h.clearPartySlots(); return d; };
+    for (const [name, change] of steps) for (const again of ["", " again"]) {
+      for (const o of [a, b]) if (change && !again) change(o.party, o);
+      const x = each(a, name), y = each(b, name);
+      if (x !== y) { const p = x.split("\n"), q = y.split("\n"), i = p.findIndex((l, k) => l !== q[k]); bad.push(name + again + ": " + p[i] + " <> " + q[i]); }
+    }
+    const n1 = globalThis.__pkrPartyStats(), reused = n1.reused - n0.reused, made = n1.made - n0.made;
+    const left = scene.children.list.length - lists;
+    const parked = a.box.list.length === 2 ? a.box.list[1].list.slice() : [];
+    const idle = parked.length === 6 && !parked.some((s) => s.list.some((o) => o.preUpdate && scene.sys.updateList._active.includes(o) && !scene.sys.updateList._destroy.includes(o)));
+    a.box.destroy(); b.box.destroy();
+    const gone = parked.every((s) => !s.scene); // destroyed with the screen
+    report("phaser4: the party screen's kept slots look as new ones", !bad.length && reused > 80 && left === 0 && idle && gone,
+      bad.slice(0, 3).join(" | ") || JSON.stringify({ reused, made, changed: n1.changed - n0.changed, left, idle, gone }));
   }
   // js/bootstrap.js: a game render node's shader program is made between frames once the game adds
   // the node, before its first draw (src/gl.c then builds its variant copies ahead of use), and that

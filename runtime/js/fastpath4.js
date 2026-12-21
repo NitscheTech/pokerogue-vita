@@ -1195,19 +1195,38 @@
     rt.fp4MetricsClear = () => metricsCache.clear(); // tests
     if (STYLE_MAP) {
       const origSetStyle = TSP.setStyle;
+      // Every setting's default assigned in one go (they are plain values).
+      const setDefaults = STYLE_MAP.every((s) => s.def === null || typeof s.def !== "object" && typeof s.def !== "function" && s.def !== undefined) ?
+        new Function("s", STYLE_MAP.map((s) => "s." + s.k + " = " + JSON.stringify(s.def) + ";").join("\n")) :
+        (o) => { for (const s of STYLE_MAP) o[s.k] = s.def; };
+      // The settings a config can change: a key it doesn't have gives the default (or the current
+      // value), as Phaser's GetValue only reads own properties, but fontSize is also read inherited.
+      // The game's configs have a few of the ~26 keys, in a handful of combinations.
+      const entryLists = new Map();
+      const onlySize = STYLE_MAP.filter((s) => s.k === "fontSize");
+      const entriesOf = (e) => {
+        if (!e || (typeof e !== "object" && typeof e !== "function")) return onlySize;
+        const names = Object.getOwnPropertyNames(e), key = names.join();
+        let list = entryLists.get(key);
+        if (!list) {
+          const own = new Set(names);
+          list = STYLE_MAP.filter((s) => s.k === "fontSize" || own.has(s.top) || own.has(s.path));
+          if (entryLists.size > 200) entryLists.clear();
+          entryLists.set(key, list);
+        }
+        return list;
+      };
       rt.fp4OrigSetStyle = origSetStyle; // tests
       TSP.setStyle = function setStyle(e, t, n) {
         if (rt.fastStyle === false) return origSetStyle.apply(this, arguments);
         setupStats.styles++;
         if (t === undefined) t = true;
         if (n === undefined) n = false;
-        // A key the config doesn't have gives the default (or the current value): Phaser's GetValue
-        // only reads own properties. The game's configs have a few of the ~30 keys.
-        const own = e && (typeof e === "object" || typeof e === "function") ? new Set(Object.getOwnPropertyNames(e)) : null;
-        for (let i = 0; i < STYLE_MAP.length; i++) {
-          const s = STYLE_MAP[i], c = n ? s.def : this[s.k];
-          if (s.k !== "fontSize" && (!own || (!own.has(s.top) && !own.has(s.path)))) this[s.k] = c;
-          else if (s.raw) this[s.k] = getValue(e, s.path, s.parts, c);
+        if (n) setDefaults(this);
+        const set = entriesOf(e);
+        for (let i = 0; i < set.length; i++) {
+          const s = set[i], c = this[s.k];
+          if (s.raw) this[s.k] = getValue(e, s.path, s.parts, c);
           else if (e && s.k === "fontSize" && typeof e.fontSize === "number") this[s.k] = e.fontSize.toString() + "px";
           else this[s.k] = getAdvanced(e, s.path, s.parts, c);
         }

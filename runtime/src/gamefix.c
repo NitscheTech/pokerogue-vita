@@ -82,6 +82,29 @@
 // way (src/js_host.c parseRevived), calling the reviver only for the first three and doing its BigInt
 // rule itself (which this exact text fixes): 6.5 instead of 11.7 ms on the desktop.
 //
+// saves written with fewer calls: a save writes the system data (220-250 KB) with JSON.stringify and a
+// replacer the engine calls for every one of its ~23,000 members, though it only changes the ~2,000
+// BigInts; then the session data; then both again, with the same replacer, for the upload
+// (PokerogueSavedataApi.updateAll): ~300 of a save's ~540 ms on the Vita (log338). js/core.js
+// __pkrSaveJSON writes the text natively (src/js_host.c saveJSON, the replacer's rule built in, which
+// this exact text fixes) and makes the upload's from the two texts just written.
+//
+// party slots kept: the party screen makes its six slots (~100 objects, 33 of them texts) anew every
+// time it opens and destroys them when it closes: ~285 ms an opening on the Vita, 14 in ten minutes
+// (log338). js/core.js __pkrPartyKeep puts the slots aside instead, and __pkrPartySlot gives one back
+// when everything its setup() shows is unchanged (and nothing the screen did to it is left), else
+// has the game make it. That needs setup() and BattleScene.addPokemonIcon to be the code whose inputs
+// it compares: the guards.
+//
+// party names measured with their own text: a slot makes a text to shorten the name to the slot's
+// width, destroys it and makes the same text again to show it. The first one is shown now.
+//
+// shop's TM lists worked out once: opening the reward shop (SelectModifierPhase.start) works out the
+// weight of every item in the pool, then picks the offered ones; each common, great and ultra TM entry
+// asks every party member for its compatible TMs (learnset, evolution and relearner moves sorted and
+// filtered), 6 Pokemon x 4-6 times: 43% of that work on the desktop. Nothing changes a Pokemon in
+// between, so within that one call js/core.js __pkrShop keeps each answer (a copy is given out).
+//
 // enemy move choice remembers what it asks again: EnemyPokemon.getNextMove (the AI of wild and
 // trainer Pokemon) weighs every usable move against every target with the game's damage formula,
 // simulated (a possible KO, then a score per move and target). Each estimate applies the ability
@@ -173,6 +196,8 @@ typedef struct {
     int max;            // matches to rewrite (0: one; a second copy would be a different game build)
     const char *chunk;  // the chunk it is for ("battle-scene" for assets/battle-scene-HASH.js): when that
                         // chunk is compiled without it, the log says so (the game changed that code)
+    const char *guard_to; // with guard: the code from the match to this text must be the code the rule was
+    uint32_t guard;       // written for (guard_hash), though the rule doesn't rewrite it
 } fix;
 
 static const fix FIXES[] = {
@@ -316,6 +341,49 @@ static const fix FIXES[] = {
      "![`natureAttr`,`abilityAttr`,`passiveAttr`].includes(@1)?BigInt(@2??0):@2},"
      "[`gameStats`,`eggs`,`ribbons`],`Attr`,[`natureAttr`,`abilityAttr`,`passiveAttr`])",
      NULL, "parseSystemData", 0, "battle-scene"},
+    // (before the next rule, which would match it too: a missing upload rule then shows in the log)
+    {"saves written with fewer calls (upload)",
+     "async updateAll(@1){try{let @2=JSON.stringify(@1,(@3,@4)=>typeof @4==`bigint`?@4<=0x80000000?Number(@4):@4.toString():@4);",
+     "async updateAll(@1){try{let @2=globalThis.__pkrSaveJSON(@1,(@3,@4)=>typeof @4==`bigint`?@4<=0x80000000?Number(@4):@4.toString():@4);",
+     NULL, "async updateAll(", 0, "common"},
+    {"saves written with fewer calls",
+     "JSON.stringify(@1,(@2,@3)=>typeof @3==`bigint`?@3<=0x80000000?Number(@3):@3.toString():@3)",
+     "globalThis.__pkrSaveJSON(@1,(@2,@3)=>typeof @3==`bigint`?@3<=0x80000000?Number(@3):@3.toString():@3)",
+     NULL, "==`bigint`?", 2, "battle-scene"},
+    {"saves written with fewer calls (session)",
+     "localStorage.setItem(@1(@2.sessionSlotId),@3(JSON.stringify(@4),!1)),`${@2.sessionSlotId}`",
+     "localStorage.setItem(@1(@2.sessionSlotId),@3(globalThis.__pkrSaveJSON(@4),!1)),`${@2.sessionSlotId}`",
+     NULL, "JSON.stringify(", 0, "battle-scene"},
+    // (the first of these must come before "party names": its guard covers the code that one changes)
+    {"party slots kept",
+     "clearPartySlots(){this.partySlots.splice(0,this.partySlots.length),this.partySlotsContainer.removeAll(!0)}",
+     "clearPartySlots(){globalThis.__pkrPartyKeep(this),this.partySlots.splice(0,this.partySlots.length),this.partySlotsContainer.removeAll(!0)}",
+     NULL, "clearPartySlots(){", 0, "loading-scene", "PartyCancelButton=class", 0x05efffa4},
+    {"party slots kept (opening)",
+     "@1=new @2(@3,@4[@5],this.iconAnimHandler,this.partyUiMode,this.tmMoveId,this.modifierItemId);@6.add.existing(@1)",
+     "@1=globalThis.__pkrPartySlot(this,@6,@3,@4[@5],()=>new @2(@3,@4[@5],this.iconAnimHandler,this.partyUiMode,this.tmMoveId,"
+     "this.modifierItemId));@6.add.existing(@1)",
+     NULL, "populatePartySlots(){", 0, "loading-scene"},
+    {"party slots kept (icons)",
+     "addPokemonIcon(@1,@2,@3,@4=.5,@5=.5,@6=!0,@7=!1){",
+     "__pkrIconCode(){}addPokemonIcon(@1,@2,@3,@4=.5,@5=.5,@6=!0,@7=!1){",
+     NULL, "addPokemonIcon(", 0, "battle-scene", "setSeed(", 0x7f55e2f4},
+    {"party names measured with their own text",
+     "@1=addTextObject(0,0,@2,@3.PARTY);for(@4=@1.displayWidth;@4>@5;)@2=`${@2.slice(0,@2.endsWith(`.`)?-2:-1).trimEnd()}.`,"
+     "@1.setText(@2),@4=@1.displayWidth;@1.destroy(),this.slotName=addTextObject(0,0,@2,@3.PARTY),",
+     "@1=addTextObject(0,0,@2,@3.PARTY);for(@4=@1.displayWidth;@4>@5;)@2=`${@2.slice(0,@2.endsWith(`.`)?-2:-1).trimEnd()}.`,"
+     "@1.setText(@2),@4=@1.displayWidth;this.slotName=@1,",
+     NULL, "this.slotName=addTextObject(", 0, "loading-scene"},
+    {"shop's TM lists worked out once",
+     "this.isCopy||@1(@2,this.getPoolType(),this.rerollCount);let @3=this.getModifierCount();this.typeOptions=this.getModifierTypeOptions(@3);",
+     "globalThis.__pkrShop(()=>{this.isCopy||@1(@2,this.getPoolType(),this.rerollCount)},!1);let @3=this.getModifierCount();"
+     "globalThis.__pkrShop(()=>{this.typeOptions=this.getModifierTypeOptions(@3)},!0);",
+     NULL, "this.getModifierTypeOptions(", 0, "battle-scene"},
+    {"shop's TM lists worked out once (list)",
+     "getCompatibleTms(@1=!1,@2=!1,@3=!1){let @4=new Set(",
+     "getCompatibleTms(@1=!1,@2=!1,@3=!1){return globalThis.__pkrTms(this,@1,@2,@3,()=>this.__pkrCompatibleTms(@1,@2,@3))}"
+     "__pkrCompatibleTms(@1,@2,@3){let @4=new Set(",
+     NULL, "getCompatibleTms(", 0, "loading-scene"},
     // The game parses each move's animation (battle-anims/<move>.json: AnimConfig frames) once and
     // keeps it for the session: ~0.5 MB of JS a wave late in a run (log256). js/sprite_gc.js drops
     // those of moves no Pokemon in either party has at a new biome; the game loads them again
@@ -444,6 +512,27 @@ static size_t match_at(const char *s, const char *e, const char *p, caps *c) {
     return (size_t)(s - s0);
 }
 
+// A hash of the code from s to the text `to` whatever its minified names are: identifiers of one or
+// two letters that aren't members (".x") count as the same. 0: `to` isn't there.
+static uint32_t guard_hash(const char *s, const char *e, const char *to) {
+    size_t tl = strlen(to);
+    uint32_t h = 2166136261u;
+    for (const char *p = s; p + tl <= e;) {
+        if (*p == *to && !memcmp(p, to, tl)) return h ? h : 1;
+        const char *q = p + 1;
+        if (ident_char(*p)) {
+            while (q < e && ident_char(*q)) q++;
+            if (q - p <= 2 && !(*p >= '0' && *p <= '9') && (p == s || p[-1] != '.')) {
+                h = (h ^ '@') * 16777619u;
+                p = q;
+                continue;
+            }
+        }
+        for (; p < q; p++) h = (h ^ (unsigned char)*p) * 16777619u;
+    }
+    return 0;
+}
+
 // Appends template t with the captures filled in.
 static void expand(char *out, size_t *o, const char *t, const caps *c) {
     for (; *t; t++) {
@@ -526,7 +615,7 @@ char *gamefix_source(const char *url, const char *src, size_t len, size_t *out_l
     char *cur = NULL;
     size_t cur_len = len;
     const char *in = src;
-    char applied[1024] = ""; // every rule's name: the battle scene chunk has over a dozen
+    char applied[2048] = ""; // every rule's name: the battle scene chunk has over a dozen
     for (int f = 0; f < NFIX; f++) {
         const fix *x = &FIXES[f];
         if (!has_marker[f]) continue;
@@ -548,6 +637,13 @@ char *gamefix_source(const char *url, const char *src, size_t len, size_t *out_l
                 for (const char *q = from; !found && q + blen <= s; q++) found = !memcmp(q, b, blen);
                 free(b);
                 if (!found) continue;
+            }
+            if (x->guard_to) {
+                uint32_t h = guard_hash(s, e, x->guard_to);
+                if (h != x->guard) {
+                    host_log("[gamefix] \"%s\": the code it relies on is 0x%08x here, not 0x%08x", x->name, h, x->guard);
+                    continue;
+                }
             }
             size_t rlen = expanded_len(x->replace, &c);
             char *out = malloc(cur_len - m + rlen + 1);

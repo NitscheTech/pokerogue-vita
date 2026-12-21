@@ -2740,3 +2740,30 @@ The other three fixes for log322's black first battle frame:
   From the next start they are made ahead.
 - Long frames only at start-up (module set-up 5-6 s with two watchdog notes, Continue setup) and the
   2.65 s return to the title, as before.
+
+### Shorter pauses: saving, the party screen, the shop (runtime 1.4.1, 2026-12-21)
+- Where the pauses were in log338 (10 minutes, ~28 s in all): the shop opening 7 x 741 ms, a save
+  9 x 538 ms, the party screen 14 x 285 ms, the enemy's move choice 6 x 444 ms.
+- Measured on the desktop with the live game (1.12.3.2, chunks battle-scene-BGSwRGDZ,
+  loading-scene-D6UBu9pS), fixtures/run-wave163.json and a data folder debug.js that answers the
+  account API locally (nothing is sent to the server). Vita numbers need a log.
+- Save: system and session data were each written with JSON.stringify twice (local copy, upload), the
+  system data with a replacer called for 23,193 members to change 2,168 BigInts. Now written natively
+  (src/js_host.c saveJSON) and the upload made from the same two texts: the texts 15.1 -> 3.2 ms, all
+  of saveAll up to the upload 17.5 -> 5.6 ms. Uploads byte for byte the same.
+- Party screen: 33 texts and ~70 other objects per opening. A slot whose Pokemon shows the same as at
+  the last opening is now kept (js/core.js __pkrPartySlot): an opening with nothing changed 8.7 ->
+  0.4 ms, closing 1.1 -> 0.4 ms. A changed one is made again; a full rebuild takes 6.6 ms (next two
+  points). Kept slots are off the update list: nothing runs for them while the screen is closed.
+- Each slot made a text only to measure the name; it is now the one shown (27 texts).
+- Every new text (menus, shop, party): TextStyle.setStyle went through all ~26 settings (16% of a
+  party opening); now the defaults in one go and only the settings the config has. A canvas's context
+  state is no longer copied on each resize, and its font is set when text is measured or drawn.
+- Shop: each TM entry of the item pool asked all six Pokemon for their TM lists again (43% of that
+  work): now once per opening, 10.1 -> 7.9 ms for the item choice. Same offers in 15 openings.
+- gamefix rules can now carry a guard: a hash of code the rule relies on without rewriting it (minified
+  names ignored). The kept slots need PartySlot and addPokemonIcon unchanged; else the slots are made
+  each time as before and the log says so with the new hash.
+- Not changed: the enemy's move choice (the game's own calculation) and the rest of the shop.
+- Tests: smoke (saves, TM lists), phaser4 (slots kept against new ones over 32 openings), both ways.
+- Switches: __rt.fastSaveJSON, keepPartySlots, keepShopTms = false.
