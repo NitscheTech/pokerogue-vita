@@ -101,6 +101,12 @@ class TestScene extends Phaser.Scene {
       tex2.add("g" + i, 0, i * 16, 0, 16, 16);
     }
     tex2.refresh();
+    // A third with smooth pixel art: its draws send the size of each texture (setupTextureUniforms).
+    const tex3 = this.textures.createCanvas("atlas3", 32, 16), ctx3 = tex3.getContext();
+    ctx3.fillStyle = "#cc8822";
+    ctx3.fillRect(2, 2, 28, 12);
+    tex3.refresh();
+    tex3.setSmoothPixelArt(true);
     this.cameras.main.setBackgroundColor("#202830");
 
     // Loose sprites and images straight on the display list.
@@ -113,6 +119,7 @@ class TestScene extends Phaser.Scene {
       s.setOrigin((i % 3) / 2, (i % 2) / 2);
     }
     for (let i = 0; i < 6; i++) this.add.image(30 + i * 50, 62, i % 2 ? "atlas" : "atlas2", (i % 2 ? "f" : "g") + (i % 4));
+    for (let i = 0; i < 4; i++) this.add.image(350 + i * 40, 62, i % 3 ? "atlas3" : "atlas").setScale(1.3).setAngle(i * 9);
     // Animations (the update list visits the sprites whose animation plays): looping, loose and in a
     // container, and one that plays once.
     const frames = (n) => Array.from({ length: n }, (_, i) => ({ key: "atlas", frame: "f" + i }));
@@ -280,13 +287,58 @@ async function run() {
   const before = state();
   await nextFrames(game, 2);
   report("phaser4: container children keep their alpha and scroll factor", state() === before, before);
-  // Phaser 4.3 remembers the texture count's additions and the last program itself (it replaced
-  // js/fastpath4.js 3, which is offered only to a Phaser without that); the probe below compares
-  // the GL calls with Phaser's.
-  const bhq = game.renderer.renderNodes.getNode("BatchHandlerQuad");
-  report("phaser4: batch flushes reuse the texture count and program",
-    !!(bhq.programManager._lastSuite && bhq.programManager._lastSuite.suite) && !groups.includes("batches"),
-    groups.includes("batches") ? "batches group installed" : "Phaser's own");
+  // Batch flushes in C (js/fastpath4.js 15): every flush of Phaser's batch handler and of the test's
+  // own; programs found among the remembered ones, not looked up by key each time. The probe below
+  // compares the GL calls with Phaser's.
+  report("phaser4: batch flushes made natively", groups.includes("flushes") && d.flushes >= 12 && d.flushDraws >= d.flushes && d.suiteJS === 0 && d.suiteLast + d.suiteKept >= 12,
+    JSON.stringify({ flushes: d.flushes, draws: d.flushDraws, last: d.suiteLast, kept: d.suiteKept, js: d.suiteJS }));
+  // The same configurations in turn, native and Phaser's: the same program, and Phaser's own records
+  // (the additions in place, _lastSuite) as its code leaves them.
+  {
+    const bh = game.renderer.renderNodes.getNode("BatchHandlerQuad"), pm = bh.programManager, bad = [];
+    const adds = pm.currentConfig.additions, adds0 = adds.slice(), max = Math.min(4, bh.maxTexturesPerBatch);
+    const names = () => adds.map((a) => (a.disable ? "-" : "") + a.name).join(",");
+    for (let round = 0; round < 3; round++) for (let n = 1; n <= max; n++) for (const feature of [null, "PKRTEST"]) {
+      if (feature) pm.addFeature(feature);
+      const one = (fast) => {
+        fp.set(fast);
+        bh.finalizeTextureCount(n);
+        const s = pm.getCurrentProgramSuite(), l = pm._lastSuite;
+        return [s, names(), pm.currentConfig.features.join(), l.suite === s && pm.programs[l.key] === s && l.names.length === adds0.length];
+      };
+      const a = one(true), b = one(false), c = one(true);
+      if (!a[0] || a[0] !== b[0] || c[0] !== a[0] || a[1] !== b[1] || a[2] !== b[2] || !a[3] || !b[3] || !c[3]) bad.push(n + (feature || "") + ": " + a[1] + " / " + b[1]);
+      if (feature) pm.removeFeature(feature);
+    }
+    // An addition renamed in place is another configuration; a program no longer the manager's isn't given.
+    fp.set(true);
+    const s0 = pm.getCurrentProgramSuite(), a = adds[0], name = a.name;
+    a.name = name + "2";
+    const s1 = pm.getCurrentProgramSuite();
+    a.name = name;
+    const s2 = pm.getCurrentProgramSuite();
+    if (s1 === s0 || s2 !== s0) bad.push("renamed addition");
+    const key = pm._lastSuite.key;
+    delete pm.programs[key];
+    const s3 = pm.getCurrentProgramSuite();
+    if (s3 === s0 || pm.programs[key] !== s3) bad.push("deleted program");
+    adds.length = 0;
+    adds.push(...adds0);
+    report("phaser4: native program lookups pick Phaser's program", bad.length === 0, bad.join("; ") || max + " texture counts");
+  }
+  // The look for shader programs to make ahead (js/bootstrap.js programsAhead) stops when nothing is
+  // left to make, and starts again for a node added later.
+  {
+    const mgr = game.renderer.renderNodes, before = rt.programsAheadListening();
+    const late = new TestBatchHandler(mgr, { name: "TestLate" });
+    late.programManager.addAddition({ name: "TestLateAddition", additions: {} });
+    mgr.addNode("TestLate", late);
+    const during = rt.programsAheadListening();
+    await nextFrames(game, 3);
+    const made = Object.keys(late.programManager.programs).length;
+    report("phaser4: shader programs looked for only when a node is added", !before && during && !rt.programsAheadListening() && made === 1,
+      JSON.stringify({ before, during, after: rt.programsAheadListening(), made }));
+  }
   // Shader additions switched on and off again (smooth pixel art, as BatchHandlerQuad.updateShaderConfig
   // does): the program found is Phaser's for each setting.
   {

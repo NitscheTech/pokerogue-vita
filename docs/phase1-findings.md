@@ -2767,3 +2767,30 @@ The other three fixes for log322's black first battle frame:
 - Not changed: the enemy's move choice (the game's own calculation) and the rest of the shop.
 - Tests: smoke (saves, TM lists), phaser4 (slots kept against new ones over 32 openings), both ways.
 - Switches: __rt.fastSaveJSON, keepPartySlots, keepShopTms = false.
+
+### Batch flushes in C, and the shader check stopped when idle (runtime 1.4.2, 2026-12-22)
+- What else could move to other cores was looked at first: little. A thread for GL calls would save
+  ~0.3 ms of a ~29 ms frame (log338's "in GL draw calls"); the JS heap belongs to one thread. Left as
+  candidates: textures decoded again after an eviction (~100 in 10 minutes, the 14 slowest 30-90 ms)
+  and a save's encryption (~1 of 9 ms on the desktop). QuickJS with -O3 or profile-guided: no gain
+  (desktop, GCC 13).
+- Phaser 4.3's BatchHandlerQuad.run and what it calls (batch entries, texture count, program lookup,
+  uniforms, vertex upload) now run in C: js/fastpath4.js 15 "flushes", src/fastpath4.c "batch
+  flushes". The programs of the last 8 configurations are kept (Phaser keeps one and builds a key
+  string for any other: 4-6 times a frame in the test scene).
+- Desktop, live game 1.12.3.2, battle command menu, drawElements and bufferData switched off,
+  alternating frames (~690 each): a flush 75-78 -> 59-63 us, a frame's render 1.89 -> 1.78 ms (-6%).
+  **The 29% of the profile was not 29% of the time**: samples count JS operations unless sample_ms
+  is set, and this code is many small loops. At the Vita's usual ~15x that is ~2 ms a frame; a log will tell.
+- Tried and left out: comparing the uniforms straight from the program manager, without the program's
+  request list between (~1-2 us per flush, for state shared between two functions).
+- js/bootstrap.js looked through the render nodes before every frame for the first 10 minutes to make
+  shader programs ahead (1.8% of the samples in log338). It now stops when nothing is left to make and
+  starts again when the game adds a node.
+- QuickJS patch 0007: a string compared with itself is equal at once (Phaser compares its shader
+  sources, kilobytes, with themselves at each lookup).
+- Checked: GL calls identical with the group on and off (live battle, frozen: 14 of 14 frame pairs,
+  135 calls; test scene, now with a smooth pixel art texture: 202 calls); a battle turn played; no
+  growth in objects, strings or bytes over 300 frames or 5,000 direct calls. Tests: phaser4 (native
+  flushes, program lookups against Phaser's, the check's stop and start).
+- Off: localStorage PKR_FP4_flushes=0.

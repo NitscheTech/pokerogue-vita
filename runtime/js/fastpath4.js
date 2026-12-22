@@ -27,6 +27,8 @@
 // 14. A new DynamicTexture's first GPU texture deleted when its drawing context's replaces it
 //     (Phaser 4.2.1 leaks it: the game's mask filters lost ~2 MB on the console each, 1.2.5; 4.3 deletes it).
 //
+// 15. Batch flushes of Phaser 4.3 in C: BatchHandlerQuad.run and the functions it calls (1.4.2).
+//
 // localStorage PKR_FASTPATH=0 turns all of them off (as for Phaser 3), PKR_FP4_<name>=0 one of them.
 (function (g) {
   "use strict";
@@ -63,6 +65,7 @@
   // 1. Uniforms.
   const WPW = W.Wrappers.WebGLProgramWrapper.prototype, PMP = W.ProgramManager.prototype;
   const MapP = P.Structs.Map.prototype;
+  let fastApply = function notInstalled() {}; // (group 15)
   let fastBind = function notInstalled() {}; // group 5 binds programs in C when this is the bind
   if (N.p4BindUniforms) {
     const processRequest = WPW._processUniformRequest, wpwSetUniform = WPW.setUniform;
@@ -83,6 +86,7 @@
       [MapP.set, "36180364", "Map.set"], [MapP.has, "19b802a2", "Map.has"], [MapP.clear, "fb63b408", "Map.clear"],
     ], [[WPW, "bind", bind], [PMP, "applyUniforms", applyUniforms]]);
     fastBind = bind;
+    fastApply = applyUniforms;
   }
 
   // 2. Images, sprites and texts: SubmitterQuad.run with Phaser's TexturerImage and TransformerImage
@@ -1256,10 +1260,12 @@
   //    (with group 1's bind), the VAO and the texture units, then the draw. ~26 us of JS per draw on
   //    the desktop, 20-30 draws per battle frame (1.1.14). When one of the objects' functions isn't
   //    Phaser's (replaced or wrapped) the draw runs Phaser's code.
+  function drawJSOnly() {} // (group 5 not installed: no renderer has this one)
   const RP = W.WebGLRenderer && W.WebGLRenderer.prototype, DCP = W.DrawingContext && W.DrawingContext.prototype;
   const GWP = W.Wrappers.WebGLGlobalWrapper && W.Wrappers.WebGLGlobalWrapper.prototype;
   const TUP = W.Wrappers.WebGLTextureUnitsWrapper && W.Wrappers.WebGLTextureUnitsWrapper.prototype;
   const VAOP = W.Wrappers.WebGLVAOWrapper && W.Wrappers.WebGLVAOWrapper.prototype;
+  let drawPair = { js: drawJSOnly, fast: drawJSOnly };
   if (N.p4Draw && RP && DCP && GWP && TUP && VAOP) {
     const drawJS = RP.drawElements;
     const drawElements = function drawElements(drawingContext, textures, program, vao, count, offset, topology) {
@@ -1287,10 +1293,53 @@
       ...Object.keys(gwShapes).map((k) => [GWP[k], gwShapes[k], "WebGLGlobalWrapper." + k]),
     ], [[RP, "drawElements", drawElements]]);
     if (groups.length > before) {
+      drawPair = { js: drawJS, fast: drawElements };
       N.p4DrawSetup({
         beginDraw: DCP.beginDraw, update: GWP.update, unbindTexture: TUP.unbindTexture, bindUnits: TUP.bindUnits,
         tuBind: TUP.bind, vaoBind: VAOP.bind, programBind: fastBind, processRequest: WPW._processUniformRequest, mapEach: MapP.each,
       });
+    }
+  }
+
+  // 15. Batch flushes (Phaser 4.3; group 3 is 4.2.1's): BatchHandlerQuad.run with the batch entries,
+  //     texture count, program lookup, uniforms, vertex upload and draws it makes, in C
+  //     (src/fastpath4.c "batch flushes"). Most of the game's sprites are a batch of their own: 29% of
+  //     a battle frame's JS on the console (log338). The game's batch handlers override some of these
+  //     and call them as super: their versions are called as Phaser calls them. The programs of the
+  //     last few configurations are kept, not only the last one's.
+  const BUFP = W.Wrappers.WebGLBufferWrapper && W.Wrappers.WebGLBufferWrapper.prototype;
+  if (N.p4FlushSetup && ownCache && SPF && BUFP && RP && GWP) {
+    const js = {
+      run: BHQ.run, pushCurrentBatchEntry: BHQ.pushCurrentBatchEntry, finalizeTextureCount: BHQ.finalizeTextureCount,
+      getCurrentProgramSuite: PMP.getCurrentProgramSuite, setupUniforms: BHQ.setupUniforms,
+      setupTextureUniforms: BHQ.setupTextureUniforms, setUniform: PMP.setUniform,
+      runBegin: RNP.onRunBegin, runEnd: RNP.onRunEnd, applyUniforms: PMP.applyUniforms, applyUniformsFast: fastApply,
+      wpwSetUniform: WPW.setUniform, mapSet: MapP.set, mapHas: MapP.has, drawElementsFast: drawPair.fast, drawElements: drawPair.js,
+      bufferUpdate: BUFP.update, bufferBind: BUFP.bind, updateBindingsArrayBuffer: GWP.updateBindingsArrayBuffer,
+      setProjFromCtx: RP.setProjectionMatrixFromDrawingContext, setProj: RP.setProjectionMatrix,
+    };
+    const before = groups.length;
+    offer("flushes", [
+      [js.run, "8e03ccc2", "BatchHandlerQuad.run"],
+      [js.pushCurrentBatchEntry, "da51ef42", "BatchHandlerQuad.pushCurrentBatchEntry"],
+      [js.finalizeTextureCount, "4780dcc7", "BatchHandlerQuad.finalizeTextureCount"],
+      [js.getCurrentProgramSuite, "ce61f436", "ProgramManager.getCurrentProgramSuite"],
+      [js.setupUniforms, "a11cd8f7", "BatchHandlerQuad.setupUniforms"],
+      [js.setupTextureUniforms, "4fd8eb51", "BatchHandlerQuad.setupTextureUniforms"],
+      [js.setUniform, "e993bda4", "ProgramManager.setUniform"],
+      [js.runBegin, "811c9dc5", "RenderNode.onRunBegin"],
+      [js.runEnd, "811c9dc5", "RenderNode.onRunEnd"],
+      [js.bufferUpdate, "aa09a975", "WebGLBufferWrapper.update"],
+      [js.bufferBind, "2aaceee9", "WebGLBufferWrapper.bind"],
+      [js.updateBindingsArrayBuffer, "ac1dc83c", "WebGLGlobalWrapper.updateBindingsArrayBuffer"],
+      [js.setProjFromCtx, "4d9a1652", "WebGLRenderer.setProjectionMatrixFromDrawingContext"],
+      [js.setProj, "ac11289d", "WebGLRenderer.setProjectionMatrix"],
+      [SPF.getKey, "8e07bb3a", "ShaderProgramFactory.getKey"], [SPF.getBaseKey, "34be138c", "ShaderProgramFactory.getBaseKey"],
+    ], []);
+    if (groups.length > before) {
+      const n = N.p4FlushSetup(js), swaps = groups[groups.length - 1].swaps;
+      for (const k of ["run", "pushCurrentBatchEntry", "finalizeTextureCount", "setupUniforms", "setupTextureUniforms"]) swaps.push([BHQ, k, js[k], n[k]]);
+      for (const k of ["getCurrentProgramSuite", "setUniform"]) swaps.push([PMP, k, js[k], n[k]]);
     }
   }
 
