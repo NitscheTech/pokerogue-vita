@@ -2933,3 +2933,22 @@ completed (listing after it: `v2/v` and `v2/f` 256 folders each, 50 fragment and
   `host_boot_cover`, js/bootstrap.js). Off after 5 minutes at the latest; `__rt.bootCover = false`.
   It shortens nothing. Desktop, offline game: on and off logged once per start, the game's
   picture intact after it; tests/smoke checks the texts (55/55). Not yet seen on a console.
+
+### Where a battle frame's JS goes, for the low frame rate in double battles (2026-12-22, desktop; fork 1.3.6)
+- Console (log of 2026-12-21, waves 96-101): JS p50 33-40 ms per frame in the forest waves (three
+  doubles, two singles and the title over a forest: all alike), 23-25 ms in the meadow single; GPU
+  11-16 ms per frame, 13-28 draw calls. JS is the limit, not the GPU.
+- Desktop, offline game 5eeb052, `fixtures/run-wave163.json` at the command menu (single battle,
+  52 items): sampling profile, 1059 samples: 81% of the JS under Phaser's render (the camera's
+  display list walk; `ContainerWebGLRenderer` 25.6% self in the native path,
+  `getCurrentProgramSuite` 7.8% self though Phaser 4.3 keeps its last suite), updates 8%.
+  Swapping the arena's biome (volcano, forest, meadow props) changed nothing (2.4-2.9 ms).
+- Render time with one part hidden (3 rounds of 2.5 s each way, noisy: +-0.2 ms), of 1.9 ms:
+  the player's item bar 0.42 (93 visible objects for 52 items), the two battle info boxes 0.23
+  (81 objects), the Pokemon and arena sprites 0.27, the UI windows 0.30. A double battle has four
+  info boxes (~160 objects).
+- No single slow function: the cost is the number of objects walked and batched each frame, most
+  of them UI that does not change from frame to frame. Candidates put to the owner: draw the info
+  boxes and the item bar from a cached texture while they don't change (estimate from the above
+  and a 13-18x console factor: 6-9 ms of ~38 ms in a double battle); the existing `fps30` pacing.
+  Not explained: why the forest waves cost 10 ms more than the meadow one.
