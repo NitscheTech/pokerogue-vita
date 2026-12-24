@@ -899,6 +899,11 @@ async function run() {
       progs !== JSON.stringify(Object.keys(node.programManager.programs)) ? "first draw made another: " + progs : "";
     report("phaser4: a game render node's shader program is made before its first draw", !detail, detail);
   }
+  // js/compat.js: with the Phaser these were written for, nothing is reported as not fitting.
+  {
+    const bad = globalThis.__rt.compat.list().map((i) => i.what + ": " + i.why);
+    report("phaser4: every fast path fits this Phaser (js/compat.js)", !bad.length, bad.join(" | "));
+  }
   await nextFrames(game, 3); // a still screen again for the probe
   await probe(game, "probe_verify_gl4.js", "__vf4", 8);
   done();

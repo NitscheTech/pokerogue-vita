@@ -47,6 +47,11 @@ logs of runtime 0.5x to 1.1.6 (Oct-Nov 2026). The runtime's code (krappaU/pokero
   code: its own code runs (no breakage), but the optimisation/fix is gone; report it.
 - Builds after 1.1.6 say so themselves: `[gamefix] WARNING <chunk>.js: "<rule>" not applied: the game
   changed that code` (or `matched N of M places`), logged when the rule's chunk is compiled without it.
+- From 1.4.3, every start sums up all of it (gamefix rules, `js/fastpath4.js` groups, lazy menus, save
+  encryption) with the title screen up: `[compat] everything applies to this version of the game`, or
+  `[compat] WARNING: N ...` and a line for each with what changed (for a Phaser function its new shape,
+  to put in `offer`'s checks once its code was compared). No `[compat]` line: the title never came up.
+  The `[gamefix] WARNING` lines are now in every start's log too.
 - First start after an update: `has no compiled code yet`, `N of N modules compiled in ~20-27 s`,
   script `evaluated after ~35-45 s`, slow frames of 20+ s and `[watchdog] main loop stuck for 5-6 s`.
   Once per update; later starts take ~18-21 s.

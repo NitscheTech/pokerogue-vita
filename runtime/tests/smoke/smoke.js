@@ -1233,6 +1233,28 @@ async function run() {
     }
   });
 
+  // js/compat.js: what doesn't fit this "game" is listed on every start (the second reads it beside
+  // the compiled code), and told in a message only when it is new.
+  await check("compat: rules that don't fit are listed at every start and told once", async () => {
+    const RULE = "hatched Pokemon build their battle info on use (hatch)", rt = globalThis.__rt, notices = rt.storageNotices || (rt.storageNotices = []);
+    const before = JSON.parse(__native.readFile("compat.json") || "null"), at = notices.length;
+    rt.compat.add("a sixth", "test"); // (the message names five)
+    const all = rt.compat.check(true), said = notices.splice(at).join("");
+    const rule = all.find((i) => i.what === RULE), file = all.find((i) => i.what === "changes to battle-scene");
+    if (!rule || !/^egg-Pk7rTstE\.js, not applied/.test(rule.why)) return "the rule: " + JSON.stringify(all);
+    if (!file || !all.some((i) => i.what === "all drawing speed-ups")) return "a missing file, no Phaser: " + JSON.stringify(all);
+    eq(all.some((i) => i.what === "changes to egg"), false, "a loaded file listed as missing");
+    if (!before) { if (!said.includes("speed-ups don't fit") || !/- and \d+ more/.test(said)) return "first start's message: " + said; }
+    else if (said !== (before.late.length ? said : "") || said.includes("battle-scene")) return "told again: " + said;
+    if (before && !said.includes("- found while playing")) return "found during play, not told at the next start: " + said;
+    rt.compat.add("found while playing", "test"); // from now on: kept for the next start, no message
+    eq(notices.length, at, "a message during play");
+    if (__native.waitWrites) __native.waitWrites();
+    const kept = JSON.parse(__native.readFile("compat.json"));
+    eq(kept.app, __native.version, "the app's version");
+    eq(kept.late.length + kept.told.filter((n) => n === "found while playing").length, 1, "kept once: " + JSON.stringify(kept));
+  });
+
   // ------------------------------------------------------------ connection lost (last: it leaves its dialog open)
   await check("net: a save request without a connection waits behind the retry dialog", async () => {
     const ctrl = new AbortController();

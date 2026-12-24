@@ -276,6 +276,13 @@ static void bytecode_cleanup(void) {
     struct dirent *e;
     while ((e = readdir(d))) {
         char path[900];
+        char *miss = strstr(e->d_name, ".miss"); // gamefix.c's note beside a file: goes with it
+        if (miss) {
+            snprintf(path, sizeof path, "%s/%.*s%s", dir, (int)(miss - e->d_name), e->d_name, BYTECODE_EXT);
+            struct stat st;
+            if (stat(path, &st) != 0) snprintf(path, sizeof path, "%s/%s", dir, e->d_name), remove(path);
+            continue;
+        }
         bool old_format = strstr(e->d_name, ".qbc") && !strstr(e->d_name, BYTECODE_EXT); // 21 MB with sources
         if (!old_format && !strstr(e->d_name, BYTECODE_EXT)) continue;
         snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
@@ -559,7 +566,7 @@ static JSModuleDef *module_load(JSContext *ctx, const char *url, void *opaque) {
         overlay_present(msg);
         double t = host_now_ms();
         size_t flen = 0;
-        char *fixed = gamefix_source(url, src, len, &flen);
+        char *fixed = gamefix_source(url, bc_path, src, len, &flen);
         if (fixed) free(src), src = fixed, len = flen;
         fn = JS_Eval(ctx, src, len, url, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
         // Source that doesn't compile and came from the disk cache: the copy may be damaged, and
@@ -572,7 +579,7 @@ static JSModuleDef *module_load(JSContext *ctx, const char *url, void *opaque) {
                 free(src);
                 src = again;
                 if (!by_url) bytecode_path(url, src, len, bc_path, sizeof bc_path);
-                if ((fixed = gamefix_source(url, src, len, &flen))) free(src), src = fixed, len = flen;
+                if ((fixed = gamefix_source(url, bc_path, src, len, &flen))) free(src), src = fixed, len = flen;
                 fn = JS_Eval(ctx, src, len, url, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
             } else {
                 free(again);
@@ -587,6 +594,7 @@ static JSModuleDef *module_load(JSContext *ctx, const char *url, void *opaque) {
         return NULL;
     }
     bytecode_note_loaded(bc_path);
+    gamefix_loaded(url, bc_path);
     JSModuleDef *m = JS_VALUE_GET_PTR(fn);
     JSValue meta = JS_GetImportMeta(ctx, m);
     JS_SetPropertyStr(ctx, meta, "url", JS_NewString(ctx, url));
@@ -1161,6 +1169,14 @@ static JSValue n_show_link(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     return JS_UNDEFINED;
 }
 
+// gamefixMissed(): gamefix.c's rules that don't fit the files loaded so far (js/compat.js)
+static JSValue n_gamefix_missed(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    char *s = gamefix_missed();
+    JSValue v = JS_NewString(ctx, s ? s : "");
+    free(s);
+    return v;
+}
+
 // notice(text): a message over the game until a button is pressed (dialogs.c)
 static JSValue n_notice(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     const char *t = JS_ToCString(ctx, argv[0]);
@@ -1584,6 +1600,7 @@ static const JSCFunctionListEntry native_funcs[] = {
     JS_CFUNC_DEF("randomBytes", 1, n_random_bytes),
     JS_CFUNC_DEF("showLink", 2, n_show_link),
     JS_CFUNC_DEF("notice", 1, n_notice),
+    JS_CFUNC_DEF("gamefixMissed", 0, n_gamefix_missed),
     JS_CFUNC_DEF("pickFile", 3, n_pick_file),
     JS_CFUNC_DEF("pickPoll", 0, n_pick_poll),
     JS_CFUNC_DEF("choose", 2, n_choose),
@@ -1640,6 +1657,7 @@ JSContext *host_js_init(void) {
 #endif
     JS_SetPropertyStr(ctx, native, "baseURL", JS_NewString(ctx, g_cfg.base_url));
     JS_SetPropertyStr(ctx, native, "jsDir", JS_NewString(ctx, g_cfg.js_dir));
+    JS_SetPropertyStr(ctx, native, "version", JS_NewString(ctx, host_version_string()));
     JS_SetPropertyStr(ctx, native, "dataDir", JS_NewString(ctx, g_cfg.data_dir));
 #ifdef PKR_DEBUG
     JS_SetPropertyStr(ctx, native, "debug", JS_TRUE); // debug build: debug.js, the probes' hooks

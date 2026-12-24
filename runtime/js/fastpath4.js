@@ -47,6 +47,15 @@
   }
   rt.fpShape = shape; // tests and probes
 
+  // What each group is, for js/compat.js's message. One neither offered nor marked as not needed
+  // wasn't tried: a class it is for is gone.
+  const WHAT = { uniforms: "shader settings", texts: "text drawing", sprites: "sprite drawing", batches: "sprite batches", updates: "animation updates",
+    animListeners: "animation events", setup: "creating objects", draws: "draw calls", flushes: "sprite batch drawing", tweens: "movement animations",
+    covers: "skipping what a menu hides", emit: "event calls", inputList: "input checks", dynTexture: "leftover textures" };
+  const REX = "menu text drawing", settled = new Set();
+  const misfit = (name, why) => { settled.add(name); if (rt.compat) rt.compat.add(WHAT[name] || name, "js/fastpath4.js " + name + ": " + why); };
+  const notNeeded = (name, why) => { settled.add(name); N.log("[fastpath4] " + name + ": not needed, " + why); };
+
   const groups = []; // { name, swaps: [[object, key, phaser's, fast]] }
   // checks: [[function, expected shape ("a|b": either, e.g. as published and as the game's bundler
   // folds it), label]]
@@ -56,8 +65,10 @@
     const changed = checks.filter(([f, want]) => !want.split("|").includes(shape(f)));
     if (changed.length) {
       N.log("[fastpath4] " + name + ": Phaser's code changed (" + changed.map(([f, , l]) => l + " " + shape(f)).join(", ") + "); its own code runs");
+      misfit(name, changed.map(([f, , l]) => l + " " + shape(f)).join(", ") + " changed");
       return;
     }
+    settled.add(name);
     if (off) { N.log("[fastpath4] " + name + ": off (localStorage)"); return; }
     groups.push({ name, swaps: swaps.map(([o, k, f]) => [o, k, o[k], f]) });
   }
@@ -314,10 +325,12 @@
           const ns = g.RexPlugins && g.RexPlugins.GameObjects;
           const ok = patchRexText(ns && ns.BBCodeText);
           N.log("[fastpath4] rex BBCodeText: " + (ok ? "drawn when rendered" : "left as it is (not the code this was written for)"));
+          if (rt.compat) { rt.compat.ok(REX); if (!ok) rt.compat.add(REX, "js/fastpath4.js 6b: BBCodeText changed"); }
         }
         return origReg.apply(this, arguments);
       };
       rt.patchRexText = patchRexText; // tests
+      if (rt.compat) rt.compat.expect(REX, "js/fastpath4.js 6b: rexBBCodeText was never registered");
     }
     const rexStats = { updates: 0, measures: 0, draws: 0, reused: 0 };
     rt.rexTextStats = () => Object.assign({}, rexStats);
@@ -343,6 +356,7 @@
           if (!ct) return false;
           shapeOk = typeof ct.updatePenManager === "function" && typeof ct.draw === "function" && "linesWidth" in ct &&
             !!t.style && typeof t.style.toJSON === "function" && !!t.padding;
+          if (!shapeOk && rt.compat) rt.compat.add(REX, "js/fastpath4.js 6b: canvasText changed");
           if (!shapeOk) N.log("[fastpath4] rex BBCodeText: its text layout isn't the one expected; left as it is");
         }
         return shapeOk;
@@ -551,7 +565,8 @@
   //    Phaser 4.3 does this itself (BatchHandlerQuad keeps the additions for each count and looks
   //    a program up only when the count changes; ProgramManager remembers its last configuration).
   const ownCache = String(PMP.getCurrentProgramSuite).includes("_lastSuite");
-  if (ownCache) N.log("[fastpath4] batches: not needed, Phaser remembers programs itself");
+  if (ownCache) notNeeded("batches", "Phaser remembers programs itself");
+  else settled.add("flushes"); // (written for the Phaser that does)
   if (SPF && !ownCache && PM_CHANGES.every((m) => typeof PMP[m] === "function")) {
     const ftcJS = BHQ.finalizeTextureCount, suiteJS = PMP.getCurrentProgramSuite, byTag = PMP.getAdditionsByTag;
     const replace = PMP.replaceAddition, getKey = SPF.getKey;
@@ -818,7 +833,7 @@
   const AMP = P.Animations && P.Animations.AnimationManager && P.Animations.AnimationManager.prototype;
   const AEV = P.Animations && P.Animations.Events;
   const ownStates = !!aspDestroyJS && String(aspDestroyJS).includes("_animationStates");
-  if (ownStates) N.log("[fastpath4] animListeners: not needed, Phaser keeps its animation states in a set");
+  if (ownStates) notNeeded("animListeners", "Phaser keeps its animation states in a set");
   if (ASP && AMP && !ownStates && AEV && AEV.REMOVE_ANIMATION && !fpOff && !Object.prototype.hasOwnProperty.call(AMP, "_pkrStates")) {
     const before = groups.length;
     offer("animListeners", [
@@ -1360,14 +1375,14 @@
       (v) => v * v * v, (v) => --v * v * v + 1, (v) => (v *= 2) < 1 ? 0.5 * v * v * v : 0.5 * ((v -= 2) * v * v + 2)];
     const at = [0, 0.1, 0.25, 1 / 3, 0.5, 0.7, 0.99, 1];
     const easesSame = eases.every((f, i) => typeof f === "function" && at.every((v) => Object.is(f(v), want[i](v))));
-    if (!easesSame) N.log("[fastpath4] tweens: Phaser's eases changed; its own code runs");
+    if (!easesSame) misfit("tweens", "Phaser's eases changed");
     // (the C code reads the states as these numbers)
     else if (S.PLAYING_FORWARD === 5 && S.PLAYING_BACKWARD === 6 && S.COMPLETE === 9 && S.ACTIVE === 21 && S.PENDING_REMOVE === 25) {
       offer("tweens", [
         [TWP.update, "841f6640", "Tween.update"], [TDP.update, "c095ed7e|e1996af7", "TweenData.update"],
         [TDP.dispatchEvent, "f279074c", "TweenData.dispatchEvent"],
       ], [[TWP, "update", N.tweenSetup(TWP.update, eases, TWS.Events.TWEEN_UPDATE, TDP.update)]]);
-    } else N.log("[fastpath4] tweens: Phaser's tween states changed; its own code runs");
+    } else misfit("tweens", "Phaser's tween states changed");
   }
 
   // 10. Covered objects (Phaser 3.90's fast path 20, js/fastpath.js): PokeRogue's menus (party,
@@ -1549,6 +1564,7 @@
       if (typeof fp !== "string") return false;
       const ok = FIELD_PROCESS.includes(hash(fp));
       if (!ok) N.log("[fastpath4] trim: the game's field shader changed (" + hash(fp) + "); its sprites are drawn whole");
+      if (!ok && rt.compat) rt.compat.add("sprites without their empty edges", "js/fastpath4.js trim: the field shader is " + hash(fp));
       return ok;
     };
     const trimInfo = (bh, frame) => {
@@ -1662,7 +1678,7 @@
   rt.dynTextureStats = dynStats; // tests
   //     Phaser 4.3 deletes it itself.
   const ownDelete = !!DT && /deleteTexture\(\w+\.source\.glTexture\)/.test(String(DT));
-  if (ownDelete) N.log("[fastpath4] dynTexture: not needed, Phaser deletes the first texture itself");
+  if (ownDelete) notNeeded("dynTexture", "Phaser deletes the first texture itself");
   if (TS && DT && !ownDelete && typeof TS.init === "function") {
     const origInit = TS.init;
     const init = function init(game) {
@@ -1689,6 +1705,8 @@
       [TS.init, "762b9d11|13dade19", "TextureSource.init"], [DT, "4e133e22", "DynamicTexture"],
     ], [[TS, "init", init]]);
   }
+
+  if (!fpOff) for (const name in WHAT) if (!settled.has(name) && !(name === "covers" && coverOff)) misfit(name, "not tried, something it is for is gone");
 
   let on = false;
   rt.fastpath4 = {

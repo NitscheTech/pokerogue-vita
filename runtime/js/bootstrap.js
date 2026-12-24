@@ -7,7 +7,7 @@
 (function (g) {
   "use strict";
   const N = g.__native;
-  for (const f of ["core.js", "i18n_cache.js", "dom.js", "canvas2d.js", "webgl.js", "net.js", "storage.js", "input.js", "audio.js", "savecrypt.js", "sprite_gc.js"]) {
+  for (const f of ["core.js", "i18n_cache.js", "dom.js", "canvas2d.js", "webgl.js", "net.js", "storage.js", "compat.js", "input.js", "audio.js", "savecrypt.js", "sprite_gc.js"]) {
     N.loadScript(f);
   }
   const rt = g.__rt, doc = g.document;
@@ -57,6 +57,7 @@
   function onPhaser(P) {
     if (!P || !P.Renderer || !P.Renderer.WebGL || rt.phaserPatched) return;
     rt.phaserPatched = true;
+    rt.compat.ok("all drawing speed-ups");
     // Phaser 4 (the game since 2026-12; exposed by src/gamefix.c's "Phaser reachable as
     // window.Phaser"): the renderer is found through Game.boot, and only what doesn't depend on
     // Phaser 3.90's internals runs (input hooks, lazy UI, the stat-sprite cleanup); the pipeline,
@@ -320,8 +321,13 @@
     statSpriteCleanup(P);
     viewReport();
     for (const f of rt.onPhaserLoaded) f(P);
-    N.loadScript("lazy_ui.js");
-    N.loadScript("fastpath4.js");
+    // An error in one of them (a Phaser with other classes) must not stop the game from loading.
+    for (const [f, what] of [["lazy_ui.js", "menus built on first use"], ["fastpath4.js", "all drawing speed-ups"]]) {
+      try { N.loadScript(f); } catch (e) {
+        N.log("[phaser] " + f + " failed: " + e + "\n" + (e && e.stack));
+        rt.compat.add(what, f + " failed: " + e);
+      }
+    }
     const on = g.localStorage.getItem("PKR_FASTPATH") !== "0";
     if (rt.fastpath4) rt.fastpath4.set(on);
     N.log("[phaser] " + P.VERSION + ": Phaser 4 fast paths " + (on ? "enabled" : "disabled") + "; Phaser 3.90's patches are off");

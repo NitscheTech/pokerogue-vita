@@ -2794,3 +2794,20 @@ The other three fixes for log322's black first battle frame:
   growth in objects, strings or bytes over 300 frames or 5,000 direct calls. Tests: phaser4 (native
   flushes, program lookups against Phaser's, the check's stop and start).
 - Off: localStorage PKR_FP4_flushes=0.
+
+### A warning when a game update doesn't fit (runtime 1.4.3, 2026-12-24)
+- The owner's request. Each speed-up already checked the code it replaces and stepped aside when it
+  changed, but only the log said so, and not always: gamefix's warnings were only in the log of the
+  start that compiled the code; a rule whose marker was gone, a file that was renamed, a Phaser class
+  that was gone (its group was never tried) and Phaser not found at all said nothing.
+- js/compat.js collects them. Once per start, 2 s after the title or login screen is up, `[compat]`
+  lines list all of them (or "everything applies"), and a message names those not told before; told
+  ones are in compat.json, forgotten when the app is updated. Found later, during play: only logged,
+  told at the next start. No work in play: the check's frame hook removes itself.
+- gamefix writes a chunk's missed rules beside its compiled code (.miss), read when that is loaded.
+  The six rules for the Phaser 3 game are marked `old`: their missing markers are not reported.
+- An error inside js/fastpath4.js or js/lazy_ui.js (a Phaser without a class they use) no longer
+  stops the game from loading.
+- Checked: live game 1.12.3.3 (Phaser 4.3.0), compiled anew: everything applies. With a fingerprint,
+  a group, a menu's name and a rule made not to fit: all four listed and told, the game played on to a
+  battle; second start: listed, no message. Tests: smoke (both starts), phaser4 (nothing reported).
