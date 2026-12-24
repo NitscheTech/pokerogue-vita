@@ -3023,3 +3023,25 @@ completed (listing after it: `v2/v` and `v2/f` 256 folders each, 50 fragment and
   boxes and the item bar from a cached texture while they don't change (estimate from the above
   and a 13-18x console factor: 6-9 ms of ~38 ms in a double battle); the existing `fps30` pacing.
   Not explained: why the forest waves cost 10 ms more than the meadow one.
+
+### Info boxes and item bars drawn from a cached picture: tried, not kept (2026-12-24, desktop; fork 1.4.4)
+- The owner chose this candidate. A first version (a shim module, `ui_cache.js`, never committed)
+  baked each battle info box and both item bars into a `DynamicTexture` at one texel per screen
+  pixel once their children had not changed for 4 frames, and swapped the container's list for one
+  image while a per-frame signature of all children (position, scale, alpha, frame, tint, crop,
+  text) stayed the same. It ran in the offline game 5eeb052 on `fixtures/run-wave163.json` at the
+  command menu: 4 pictures in use (item bar 496x82, enemy item bar 66x52, info boxes 414x102 and
+  424x132), no container refused.
+- Picture: screenshots with the pictures and with the normal path differ only in the animated
+  enemy sprite, as two normal screenshots do (`compare -metric AE`). The boxes and bars are equal.
+- JS per frame without the time in GL calls (`[perf]`, 2 lines of each, twice): normal 2.8 ms; with
+  the pictures and the signature check 2.8 ms; with the pictures and no check at all 2.1 ms. So the
+  most this can save is 0.7 ms of 2.8 (25%), and a check in JS that is exact costs all of it: the
+  native container path draws a child for about what JS needs to read its fields.
+- Time in GL calls rose from 0.5 to 5.7 ms per frame with the pictures (11 draw calls instead of
+  17) on the desktop's software GL. Not explained, and nothing is known for the console's GPU.
+- Not kept. What would be left: the check in C (reads the same fields the native path reads to
+  draw, so perhaps half of the 0.7 ms stays: a guess), or change notices from the game's own
+  methods (not exact: a change made elsewhere would show a stale picture). The estimate given to
+  the owner before (6-9 ms of ~38 ms on the console) was too high: it counted the drawing saved
+  and not the check.
