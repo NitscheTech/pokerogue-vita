@@ -176,19 +176,38 @@
   // destroyed after: 89% of a hatch (log212: 21 s for a big one, skip chosen). While an egg makes its
   // Pokemon, init() leaves battleInfo to be built on first use (then as init does: initBattleInfo,
   // then added to the field UI at index 0); destroy() skips one never built.
-  let hatching = 0;
+  //
+  // A trainer's party (gamefix.c "a trainer's party builds battle info on use"): starting a trainer
+  // battle makes all of the trainer's Pokemon in one frame, each with its info box, and a few frames
+  // later updates every one of them (updatePartyForModifiers), though only the one sent out shows
+  // its box. The fork's console log of 2026-12-19: a 1.5 s frame at a trainer wave; desktop, a
+  // party of six: 61.5 ms in addEnemyPokemon, 28.1 ms without the boxes. Their init() runs under
+  // __pkrEnemyInit, which leaves the box to its first use like a hatched Pokemon's; until then
+  // updateInfo() has nothing to update (__pkrInfoWaits), and the box built at first use is brought
+  // up to date at once (updateInfo with its "instant" argument), as the skipped updates would have.
+  let hatching = 0, trainerParty = 0;
+  const waiting = new WeakSet(); // trainer Pokemon whose box is not built yet
   const lazyInfoStats = { deferred: 0, built: 0 };
+  Object.defineProperty(g, "__pkrEnemyInit", { value: (pokemon) => {
+    if (!pokemon.trainerSlot || rt.lazyTrainerInfo === false) return pokemon.init();
+    trainerParty++;
+    try { return pokemon.init(); } finally { trainerParty--; }
+  } });
+  Object.defineProperty(g, "__pkrInfoWaits", { value: (pokemon) => waiting.has(pokemon) });
   Object.defineProperty(g, "__pkrHatch", { value: (fn) => {
     hatching++;
     try { return fn(); } finally { hatching--; }
   } });
   Object.defineProperty(g, "__pkrLazyInfoStats", { value: () => Object.assign({}, lazyInfoStats) });
   Object.defineProperty(g, "__pkrInfoInit", { value: (pokemon, fieldUI) => {
-    if (!hatching || rt.lazyBattleInfo === false || !fieldUI || typeof pokemon.initBattleInfo !== "function" ||
+    if (!(hatching || trainerParty) || rt.lazyBattleInfo === false || !fieldUI || typeof pokemon.initBattleInfo !== "function" ||
         Object.prototype.hasOwnProperty.call(pokemon, "battleInfo") && pokemon.battleInfo) return false;
     lazyInfoStats.deferred++;
+    const sync = trainerParty > 0 && !hatching;
+    if (sync) waiting.add(pokemon);
     const ownDestroy = Object.prototype.hasOwnProperty.call(pokemon, "destroy");
     const unhook = () => {
+      waiting.delete(pokemon);
       delete pokemon.battleInfo;
       if (!ownDestroy) delete pokemon.destroy;
     };
@@ -199,6 +218,7 @@
         lazyInfoStats.built++;
         pokemon.initBattleInfo();
         fieldUI.addAt(pokemon.battleInfo, 0);
+        if (sync && typeof pokemon.battleInfo.updateInfo === "function") pokemon.battleInfo.updateInfo(pokemon, true);
         return pokemon.battleInfo;
       },
       set(v) { unhook(); pokemon.battleInfo = v; },
@@ -387,6 +407,165 @@
     const holder = { "": N.parseRevived(String(text), reviver, names, suffix, bigintExcept) };
     return reviver.call(holder, "", holder[""]);
   } });
+  // JSON.stringify of a save (gamefix.c "saves written with fewer calls"): replacer is the game's, which
+  // only writes BigInts as numbers or strings, and which native saveJSON does itself. A save to the
+  // server writes the system and session data it has just written for the local copy: those texts
+  // are kept until the running code ends (nothing else runs in between) and put into it.
+  // Switch: __rt.fastSaveJSON = false.
+  {
+    let kept = null; // [object, text] pairs
+    const stats = { native: 0, fallback: 0, reused: 0 };
+    Object.defineProperty(g, "__pkrSaveStats", { value: () => Object.assign({}, stats) });
+    const keep = (o, text) => {
+      if (!o || typeof o !== "object" || typeof text !== "string") return text;
+      if (!kept) { kept = new Map(); g.queueMicrotask(() => { kept = null; }); }
+      kept.set(o, text);
+      return text;
+    };
+    const write = (o, replacer) => {
+      const text = N.saveJSON ? N.saveJSON(o) : undefined;
+      if (text !== undefined) { stats.native++; return text; }
+      stats.fallback++;
+      return JSON.stringify(o, replacer);
+    };
+    const isPlain = (o) => o && typeof o === "object" && Object.getPrototypeOf(o) === Object.prototype && typeof o.toJSON !== "function";
+    Object.defineProperty(g, "__pkrSaveJSON", { value: (o, replacer) => {
+      if (rt.fastSaveJSON === false) return JSON.stringify(o, replacer);
+      if (!replacer) return keep(o, JSON.stringify(o));
+      if (!kept || !isPlain(o)) return keep(o, write(o, replacer));
+      let out = "";
+      for (const k of Object.keys(o)) {
+        const v = o[k];
+        let t = v && typeof v === "object" ? kept.get(v) : undefined;
+        if (t !== undefined) stats.reused++;
+        else {
+          t = v && typeof v === "object" ? write(v, replacer) : JSON.stringify(v, replacer);
+          if (t === undefined) continue; // no text: the member is left out
+        }
+        out += (out ? "," : "") + JSON.stringify(k) + ":" + t;
+      }
+      return "{" + out + "}";
+    } });
+  }
+  // The reward shop's TM lists (gamefix.c "shop's TM lists worked out once"): kept from the first
+  // __pkrShop part to the end of the last (or of the running code, should the game throw in between).
+  // Switch: __rt.keepShopTms = false.
+  {
+    let lists = null; // Map(pokemon -> { arguments: list })
+    const stats = { made: 0, kept: 0 };
+    Object.defineProperty(g, "__pkrShopStats", { value: () => Object.assign({}, stats) });
+    Object.defineProperty(g, "__pkrShop", { value: (fn, last) => {
+      if (!lists && rt.keepShopTms !== false) { lists = new Map(); g.queueMicrotask(() => { lists = null; }); }
+      let ok = false;
+      try { fn(); ok = true; } finally { if (last || !ok) lists = null; }
+    } });
+    Object.defineProperty(g, "__pkrTms", { value: (pokemon, a, b, c, fn) => {
+      if (!lists) return fn();
+      let m = lists.get(pokemon);
+      if (!m) lists.set(pokemon, (m = {}));
+      const k = (a ? 1 : 0) + (b ? 2 : 0) + (c ? 4 : 0);
+      if (m[k]) stats.kept++;
+      else { m[k] = fn(); stats.made++; }
+      return m[k].slice();
+    } });
+  }
+  // Party screen slots kept between openings (gamefix.c "party slots kept"). A slot is put aside when
+  // the screen closes, in a hidden container of that screen (which is destroyed with it), off the
+  // scene's update list; it is given back if what PartySlot.setup() and addPokemonIcon() read is the
+  // same. Before it is put aside it is deselected as the game does it, and compared with how setup()
+  // left it: a slot that anything else changed is destroyed as before.
+  // Switch: __rt.keepPartySlots = false.
+  {
+    const made = new WeakMap(); // slot -> { key, look, objects, restY }
+    const parks = new WeakMap(); // screen -> { box, slots: Map(pokemon -> slot) }
+    const plainModes = new Set(); // screen modes whose slots show HP (not "able", "learned"...)
+    const stats = { made: 0, reused: 0, kept: 0, changed: 0 };
+    Object.defineProperty(g, "__pkrPartyStats", { value: () => Object.assign({}, stats) });
+    const keyOf = (screen, scene, index, p) => {
+      const b = scene.currentBattle, fusion = p.isFusion();
+      return [index, b.getBattlerCount(), !!b.double, screen.isItemManageMode(), p.hp, p.getMaxHp(), p.getHpRatio(), p.level,
+        scene.getMaxExpLevel(), p.getNameToRender({ useIllusion: false }), p.name, p.getGender(true), p.status ? p.status.effect : "",
+        fusion, p.isShiny(), p.isDoubleShiny(false), p.getBaseVariant(), p.getVariant(), p.fusionVariant, p.shiny,
+        p.getIconAtlasKey(true, false), p.getIconId(true, false), fusion && p.getFusionIconAtlasKey(true, false),
+        fusion && p.getFusionIconId(true, false), scene.uiTheme, g.localStorage.getItem("prLang"), rt.fontGeneration | 0].join("\u0001");
+    };
+    const collect = (o, out) => {
+      out.push(o);
+      if (o.type === "Container") for (const c of o.list) collect(c, out);
+      return out;
+    };
+    const lookOf = (slot, objects) => {
+      const out = [];
+      for (const o of objects) {
+        const st = o.style;
+        out.push(o.x, o === slot.pokemonIcon ? 0 : o.y, o.scaleX, o.scaleY, o.originX, o.originY, o.rotation, o.alpha, o.visible,
+          o.tintTopLeft, o.texture && o.texture.key, o.frame && o.frame.name, o._text, st && st.color, st && st.shadowColor);
+      }
+      return out;
+    };
+    const same = (a, b) => {
+      if (a.length !== b.length) return false;
+      for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+      return true;
+    };
+    Object.defineProperty(g, "__pkrPartySlot", { value: (screen, scene, index, pokemon, make) => {
+      if (rt.keepPartySlots === false || typeof scene.__pkrIconCode !== "function") return make();
+      const key = keyOf(screen, scene, index, pokemon), mode = screen.partyUiMode, icons = screen.iconAnimHandler;
+      const park = parks.get(screen);
+      let slot = park && plainModes.has(mode) && park.slots.get(pokemon);
+      if (slot && slot.scene && made.get(slot).key === key) {
+        park.slots.delete(pokemon);
+        park.box.remove(slot);
+        slot.removeFromDisplayList(); // as a new one: the game adds it next
+        const info = made.get(slot);
+        for (const o of info.objects) if (o.preUpdate) o.addToUpdateList();
+        slot.pokemonIcon.y = info.restY;
+        icons.addOrUpdate(slot.pokemonIcon, 1);
+        stats.reused++;
+      } else {
+        slot = make();
+        stats.made++;
+        const d = icons.icons.get(slot.pokemonIcon);
+        if (d && slot.slotHpText.visible && !slot.slotDescriptionLabel.visible) {
+          plainModes.add(mode);
+          const objects = collect(slot, []);
+          made.set(slot, { key, look: lookOf(slot, objects), objects, restY: d.restY });
+        }
+      }
+      // the last one: slots nobody asked for (changed, or their Pokemon has left the party)
+      if (park && park.slots.size && index === scene.getPlayerParty().length - 1) {
+        for (const o of park.slots.values()) if (o.scene) o.destroy();
+        park.slots.clear();
+      }
+      return slot;
+    } });
+    Object.defineProperty(g, "__pkrPartyKeep", { value: (screen) => {
+      if (rt.keepPartySlots === false || !screen.partyContainer.scene) return;
+      const icons = screen.iconAnimHandler.icons;
+      for (const slot of screen.partySlots) {
+        const info = made.get(slot);
+        if (!info || !slot.scene || slot.parentContainer !== screen.partySlotsContainer) continue;
+        slot.deselect();
+        slot.setTransfer(false);
+        const objects = collect(slot, []);
+        if (!same(info.objects, objects) || !same(info.look, lookOf(slot, objects))) { stats.changed++; continue; }
+        let park = parks.get(screen);
+        if (!park) {
+          park = { box: slot.scene.add.container(0, 0).setVisible(false), slots: new Map() };
+          screen.partyContainer.add(park.box);
+          parks.set(screen, park);
+        }
+        const old = park.slots.get(slot.pokemon);
+        if (old) old.destroy();
+        screen.partySlotsContainer.remove(slot);
+        park.box.add(slot);
+        for (const o of objects) if (o.preUpdate) o.removeFromUpdateList();
+        icons.delete(slot.pokemonIcon);
+        park.slots.set(slot.pokemon, slot);
+        stats.kept++;
+      }
+    } });
+  }
   // PokemonIconAnimHelper's two loops (gamefix.c "party icons of destroyed slots dropped"): every
   // 200 ms and every frame of a jump they set the y of all the helper's icons, and the starter
   // select screen's helper keeps ~90 icons, still moved all run long while the screen is hidden

@@ -64,15 +64,34 @@
   });
   rt.flushStorage = () => flush(true);
 
+  // The game's "Gamepad Support" setting (settings -> gamepad.enabled) makes it ignore every button.
+  // Buttons are the only controls here (no keyboard, and the game's touch buttons are HTML the
+  // runtime doesn't draw), so switched off on the console it could only be undone by editing the
+  // file on the card (the fork owner's console, 2026-12-21). It is stored and read as on;
+  // js/bootstrap.js puts the running game's switch back. `__rt.keepGamepadSupport = false`: as published.
+  function keepGamepad(text) {
+    if (rt.keepGamepadSupport === false || text.indexOf('"enabled":false') < 0) return text;
+    try {
+      const v = JSON.parse(text);
+      if (!v || !v.gamepad || v.gamepad.enabled !== false) return text;
+      v.gamepad.enabled = true;
+      N.log("[input] the game's Gamepad Support setting was off: kept on, buttons are the only controls here");
+      return JSON.stringify(v);
+    } catch (e) { return text; }
+  }
   function makeStorage(file) {
     const data = file ? new Map(Object.entries(load(file))) : new Map();
+    if (file && data.has("settings")) {
+      const kept = keepGamepad(data.get("settings"));
+      if (kept !== data.get("settings")) data.set("settings", kept), dirty.add(file);
+    }
     if (file) writers[file] = () => Object.fromEntries(data);
     const touch = () => { if (file) dirty.add(file); };
     const api = {
       getItem(k) { k = String(k); return data.has(k) ? data.get(k) : null; },
       setItem(k, v) {
         k = String(k);
-        data.set(k, String(v));
+        data.set(k, file && k === "settings" ? keepGamepad(String(v)) : String(v));
         touch();
         if (file && k.startsWith("sessionData") && N.gcAtSave) N.gcAtSave(); // the run saved (main.c gc_at_save)
       },

@@ -31,6 +31,8 @@
                          "EggGachaUiHandler", "GameStatsUiHandler", "GameChallengesUiHandler", "PokedexScanUiHandler"]);
   const KEEP = new Set(["constructor", "setup", "destroy"]);
   const COALESCE = new Set(["StarterSelectUiHandler", "PokedexUiHandler"]);
+  const WHAT = "menus built on first use", rtc = g.__rt.compat;
+  if (rtc) rtc.expect(WHAT, "the UI's setup wasn't recognised (js/lazy_ui.js)");
   let deferredCount = 0, builtCount = 0, heldBack = 0;
 
   // Patches the class's resetFilters (once): dropdown change callbacks during it run once, at the end.
@@ -122,6 +124,11 @@
   GO.setName = function (name) {
     if (typeof name === "string" && name.startsWith("ui-") && Array.isArray(this.handlers) && !this._pkrLazyUi) {
       this._pkrLazyUi = true;
+      if (rtc) {
+        const have = new Set(this.handlers.map((h) => h && h.constructor && h.constructor.name)), gone = [...DEFER].filter((n) => !have.has(n));
+        rtc.ok(WHAT);
+        if (gone.length) rtc.add(WHAT, "not found: " + gone.join(", "));
+      }
       for (const h of this.handlers) {
         if (!h || !h.constructor) continue;
         if (COALESCE.has(h.constructor.name)) coalesceFilterResets(Object.getPrototypeOf(h));

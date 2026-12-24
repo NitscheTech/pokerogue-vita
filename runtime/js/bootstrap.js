@@ -7,7 +7,7 @@
 (function (g) {
   "use strict";
   const N = g.__native;
-  for (const f of ["core.js", "i18n_cache.js", "dom.js", "canvas2d.js", "webgl.js", "net.js", "storage.js", "input.js", "audio.js", "savecrypt.js", "sprite_gc.js"]) {
+  for (const f of ["core.js", "i18n_cache.js", "dom.js", "canvas2d.js", "webgl.js", "net.js", "storage.js", "compat.js", "input.js", "modal_nav.js", "audio.js", "savecrypt.js", "sprite_gc.js"]) {
     N.loadScript(f);
   }
   const rt = g.__rt, doc = g.document;
@@ -41,6 +41,83 @@
     rt.frameHooks.push(hook);
   }
 
+  // The game's "Gamepad Support" setting, switched off, makes its input controller ignore every
+  // button, and nothing else reaches the game here (js/storage.js keepGamepad has the story). The
+  // setting is stored as on; this puts the running game's switch back, checked twice a second, by
+  // the scene's inputController.gamepadSupport / setGamepadSupport. Any error stops it.
+  {
+    let n = 0;
+    const guard = () => {
+      if (++n % 30 || rt.keepGamepadSupport === false) return;
+      const game = rt.renderer && rt.renderer.game, s = game && game.scene.getScene("battle");
+      const ic = s && s.inputController;
+      if (ic && ic.gamepadSupport === false && typeof ic.setGamepadSupport === "function") {
+        ic.setGamepadSupport(true);
+        N.log("[input] the game's Gamepad Support was switched off: back on");
+      }
+    };
+    const hook = () => {
+      try { guard(); } catch (e) { rt.frameHooks.splice(rt.frameHooks.indexOf(hook), 1); N.log("[input] Gamepad Support guard stopped: " + e); }
+    };
+    rt.frameHooks.push(hook);
+  }
+
+  // The game's start, covered (main.c host_boot_cover): from the frame its loading scene exists to
+  // its first phase (the login or title screen), the runtime's loading screen stays up, with how
+  // far the game's own loader is. Without it the console showed black, "Loading", black, "Loading"
+  // for most of a minute (fork log of 2026-12-21). Read-only for the game; only a game with a
+  // "loading" scene gets it; off after 5 minutes whatever happens, and by `__rt.bootCover = false`.
+  if (N.bootCover) {
+    let on = false, t0 = 0, shown = "";
+    const stop = () => { rt.frameHooks.splice(rt.frameHooks.indexOf(hook), 1); if (on) N.bootCover(null); on = false; };
+    const cover = () => {
+      const game = rt.renderer && rt.renderer.game, scenes = game && game.scene;
+      if (!scenes || typeof scenes.getScene !== "function") return;
+      const battle = scenes.getScene("battle"), loading = scenes.getScene("loading");
+      const pm = battle && battle.phaseManager;
+      const ph = pm ? (typeof pm.getCurrentPhase === "function" ? pm.getCurrentPhase() : pm.currentPhase) : null;
+      if (ph || rt.bootCover === false || (on && N.now() - t0 > 300000)) return stop();
+      if (!loading && !on) return;
+      if (!on) on = true, t0 = N.now();
+      const load = loading && loading.load;
+      const pct = load && load.totalToLoad > 0 && typeof load.progress === "number" && load.progress < 1 ? Math.floor(load.progress * 100) : -1;
+      const text = "Starting PokeRogue\n\n" + (pct >= 0 ? "Game data " + pct + "%" : "Preparing the game");
+      if (text !== shown) N.bootCover(shown = text);
+    };
+    const hook = () => {
+      try { cover(); } catch (e) { N.log("[busy] start cover stopped: " + e); stop(); }
+    };
+    rt.frameHooks.push(hook);
+  }
+
+  // What the game waits in (only with a log): a line for each of the game's phases that lasted a
+  // second or more, with its frames. Long frames have their own lines ([perf] slow frame, [stuck]);
+  // this tells a wait at a good frame rate (a request, a load, a tween), which they don't show
+  // (the fork's log of 2026-12-19: ~10 s between the reward shop and the next wave, no long frame).
+  // Read-only, by PhaseManager's getCurrentPhase / currentPhase and a phase's phaseName; any error
+  // stops it.
+  if (N.logging) {
+    let phase = null, since = 0, frames = 0;
+    const nameOf = (ph) => String(ph.phaseName || (ph.constructor && ph.constructor.name) || "?");
+    const watch = () => {
+      const game = rt.renderer && rt.renderer.game, s = game && game.scene.getScene("battle");
+      const pm = s && s.phaseManager;
+      const ph = pm ? (typeof pm.getCurrentPhase === "function" ? pm.getCurrentPhase() : pm.currentPhase) || null : null;
+      frames++;
+      if (ph === phase) return;
+      const now = N.now();
+      if (phase && now - since >= 1000) {
+        N.log("[phase] " + nameOf(phase) + ": " + ((now - since) / 1000).toFixed(1) + " s, " + frames + " frames" +
+          (ph ? ", then " + nameOf(ph) : ""));
+      }
+      phase = ph, since = now, frames = 0;
+    };
+    const hook = () => {
+      try { watch(); } catch (e) { rt.frameHooks.splice(rt.frameHooks.indexOf(hook), 1); N.log("[phase] lines stopped: " + e); }
+    };
+    rt.frameHooks.push(hook);
+  }
+
   const debugScript = N.debug && N.readFile("debug.js");
   if (debugScript) {
     N.log("[debug] running debug.js from the data folder");
@@ -57,6 +134,7 @@
   function onPhaser(P) {
     if (!P || !P.Renderer || !P.Renderer.WebGL || rt.phaserPatched) return;
     rt.phaserPatched = true;
+    rt.compat.ok("all drawing speed-ups");
     // Phaser 4 (the game since 2026-12; exposed by src/gamefix.c's "Phaser reachable as
     // window.Phaser"): the renderer is found through Game.boot, and only what doesn't depend on
     // Phaser 3.90's internals runs (input hooks, lazy UI, the stat-sprite cleanup); the pipeline,
@@ -163,10 +241,29 @@
   function programsAhead(game, P) {
     const RN = P.Renderer && P.Renderer.WebGL && P.Renderer.WebGL.RenderNodes, ours = new Set(), done = new Set();
     if (RN) for (const k in RN) if (typeof RN[k] === "function") ours.add(RN[k]);
-    const until = Date.now() + 600000;
+    const mgrOf = () => game.renderer && game.renderer.renderNodes;
+    // Runs before frames only while there is something to do: from the start, and again when a node
+    // is added (it looked through the nodes before every frame for 10 minutes until 1.4.2: ~2% of a
+    // battle frame's JS on the console).
+    let learned = null, listening = false; // (learned: once the renderer has its render nodes)
+    const listen = (on) => {
+      if (on === listening) return;
+      listening = on;
+      if (on) game.events.on("prerender", check); else game.events.off("prerender", check);
+    };
     const check = () => {
-      const nodes = game.renderer && game.renderer.renderNodes && game.renderer.renderNodes._nodes;
+      const mgr = mgrOf(), nodes = mgr && mgr._nodes;
       if (!nodes) return;
+      if (!learned) {
+        learned = programsLearned(game, P, ours);
+        const add = mgr.addNode;
+        if (typeof add === "function") mgr.addNode = function () {
+          const r = add.apply(this, arguments);
+          learned.nodeAdded();
+          listen(true);
+          return r;
+        };
+      }
       for (const name in nodes) {
         const n = nodes[name], pm = n && n.programManager;
         if (!pm || done.has(n) || ours.has(n.constructor) || typeof pm.getCurrentProgramSuite !== "function") continue;
@@ -180,10 +277,113 @@
           N.log("[phaser] " + name + ": shader program not made ahead (" + e + ")");
         }
       }
-      // (the game adds its nodes while it loads; looked for until 10 minutes after start)
-      if (Date.now() > until) game.events.off("prerender", check);
+      if (!learned.step()) listen(false);
     };
-    game.events.on("prerender", check);
+    rt.programsAheadListening = () => listening; // (tests/phaser4)
+    listen(true);
+  }
+  // Phaser's own programs, and the game's in other configurations, made ahead too. Phaser builds a
+  // program the first time a node draws with a configuration it hasn't drawn with: a shape with a
+  // gradient, a stencil's alpha discard, a texture count. Building one stalls that frame on the
+  // console: 3.4 s in battle for a shape program before vitaGL's cache had it (log338), 20-50 ms
+  // from the cache. Each program Phaser builds is remembered in
+  // <data>/shader-programs.json (its node, the shader additions switched on, the features), and
+  // from the next start they are built while the game loads, one per frame, so a draw finds them.
+  // The additions are taken from the node as it is, by name, so a Phaser or game update that changes
+  // a shader's source builds the new one; an addition the node doesn't have (a variant made by a
+  // render node, such as a texture count) is built from the source kept in the file. Only programs
+  // the game drew with: one that doesn't build throws in Phaser and isn't remembered. (Making the
+  // gradient shape's at every start crashed 1.3.1 on the console: it doesn't compile there, and
+  // vitaGL's shader cache then crashed; patches/vitagl-0004.) Only programs: the node's own record
+  // of them (with their vertex arrays) is still made at its draw, which is cheap.
+  function programsLearned(game, P, phaserNodes) {
+    const FILE = "shader-programs.json", MAX = 64;
+    const r = game.renderer, mgr = r.renderNodes, factory = r.shaderProgramFactory;
+    const none = { step() { return false; }, nodeAdded() {} };
+    if (!mgr || !factory || typeof factory.createShaderProgram !== "function" || typeof factory.getShaderProgram !== "function") return none;
+    let list = [];
+    try {
+      const v = JSON.parse(N.readFile(FILE) || "null");
+      if (v && Array.isArray(v.programs)) list = v.programs.filter((e) => e && typeof e.node === "string" && Array.isArray(e.adds));
+    } catch (e) { N.log("[phaser] " + FILE + " unreadable, starting a new one: " + e); }
+    const idOf = (e) => e.node + "|" + e.base + "|" + e.adds.map((a) => a.name).join(",") + "|" + e.features.join(",");
+    const known = new Set(list.map(idOf));
+    const queue = list.slice();
+    let replaying = false, made = 0, madeMs = 0, saving = false;
+    rt.shaderProgramsAhead = { remembered: list.length, made: () => made }; // (tests/phaser4)
+    const save = () => {
+      if (saving) return;
+      saving = true;
+      // (written after the frame, by the file thread)
+      Promise.resolve().then(() => {
+        saving = false;
+        while (list.length > MAX) known.delete(idOf(list.shift()));
+        (N.writeFileLater || N.writeFile)(FILE, JSON.stringify({ phaser: P.VERSION, programs: list }));
+      });
+    };
+    const nodeOf = (base) => {
+      for (const name in mgr._nodes) {
+        const pm = mgr._nodes[name] && mgr._nodes[name].programManager;
+        if (pm && pm.currentConfig && pm.currentConfig.base === base) return name;
+      }
+      return null;
+    };
+    const create = factory.createShaderProgram;
+    factory.createShaderProgram = function (name, base, additions, features) {
+      const t0 = Date.now(), program = create.apply(this, arguments);
+      if (!replaying) {
+        try {
+          const node = nodeOf(base);
+          const e = node && {
+            node, base: base.name,
+            adds: (additions || []).filter((a) => !a.disable).map((a) => ({ name: a.name, additions: a.additions })),
+            features: (features || []).slice().sort(),
+          };
+          const fresh = !!e && !known.has(idOf(e));
+          if (fresh) known.add(idOf(e)), list.push(e), save();
+          N.log("[phaser] shader program " + name + " built at its first draw (" + (Date.now() - t0) + " ms)" +
+            (fresh ? "; made ahead from the next start" : e ? "" : "; not remembered (no render node has its shader)"));
+        } catch (err) { N.log("[phaser] shader program " + name + " not remembered: " + err); }
+      }
+      return program;
+    };
+    // One a frame, once its node exists (Phaser's own nodes are made for it, as their first use would).
+    // Returns whether to go on at the next frame: not once every entry left waits for a node of the
+    // game's that isn't there yet.
+    let waited = 0;
+    const step = () => {
+      if (!queue.length) return false;
+      const e = queue[0];
+      let n = mgr._nodes[e.node];
+      if (!n) {
+        const ctor = mgr._nodeConstructors && mgr._nodeConstructors[e.node];
+        if (!ctor || !phaserNodes.has(ctor)) { queue.push(queue.shift()); return ++waited < queue.length; }
+        n = mgr.getNode(e.node);
+      }
+      waited = 0;
+      queue.shift();
+      build(n, e);
+      if (!queue.length && made) N.log("[phaser] " + made + " shader programs made ahead of their first draw (" + madeMs + " ms)");
+      return queue.length > 0;
+    };
+    const build = (n, e) => {
+      const cfg = n && n.programManager && n.programManager.currentConfig;
+      if (!cfg || (e.base && cfg.base.name !== e.base)) return;
+      const cur = new Map(cfg.additions.map((a) => [a.name, a]));
+      const adds = e.adds.map((a) => ({ name: a.name, additions: (cur.get(a.name) || a).additions, disable: false }));
+      const features = (e.features || cfg.features).slice();
+      if (factory.programs[factory.getKey(cfg.base, adds, features.slice())]) return;
+      const t0 = Date.now();
+      replaying = true;
+      try {
+        factory.getShaderProgram(cfg.base, adds, features);
+        made++;
+        madeMs += Date.now() - t0;
+      } catch (err) {
+        N.log("[phaser] shader program for " + e.node + " not made ahead (" + err + ")");
+      } finally { replaying = false; }
+    };
+    return { step, nodeAdded() { waited = 0; } };
   }
   function onPhaser4(P) {
     const GP = P.Game && P.Game.prototype, gboot = GP && GP.boot;
@@ -198,8 +398,13 @@
     statSpriteCleanup(P);
     viewReport();
     for (const f of rt.onPhaserLoaded) f(P);
-    N.loadScript("lazy_ui.js");
-    N.loadScript("fastpath4.js");
+    // An error in one of them (a Phaser with other classes) must not stop the game from loading.
+    for (const [f, what] of [["lazy_ui.js", "menus built on first use"], ["fastpath4.js", "all drawing speed-ups"]]) {
+      try { N.loadScript(f); } catch (e) {
+        N.log("[phaser] " + f + " failed: " + e + "\n" + (e && e.stack));
+        rt.compat.add(what, f + " failed: " + e);
+      }
+    }
     const on = g.localStorage.getItem("PKR_FASTPATH") !== "0";
     if (rt.fastpath4) rt.fastpath4.set(on);
     N.log("[phaser] " + P.VERSION + ": Phaser 4 fast paths " + (on ? "enabled" : "disabled") + "; Phaser 3.90's patches are off");
@@ -325,6 +530,23 @@
   boot().catch((e) => {
     N.log("[boot] failed: " + e + "\n" + (e && e.stack || ""));
     const net = /fetch|resolve|connect|SSL|timed? ?out/i.test(String(e));
+    // No network (Wi-Fi off, or not connected yet after waking the console): a choice instead of a
+    // message that could only be left by quitting. Either way the app restarts (main.c relaunch):
+    // straight back here, or to the start screen, where the offline game is.
+    if (net && N.choose && N.choicePoll && N.relaunch && rt.frameHooks) {
+      N.showMessage(null); // the "Connecting to ..." screen is drawn instead of dialogs while it is set
+      N.choose("No connection to PokeRogue (" + String(e).replace(/^TypeError: (Failed to fetch: )?/, "") + "). " +
+        "Check that Wi-Fi is on and connected (Settings > Network), then try again.",
+        "Try again\nBack to the start screen");
+      const hook = () => {
+        const r = N.choicePoll();
+        if (r < 0) return;
+        rt.frameHooks.splice(rt.frameHooks.indexOf(hook), 1);
+        N.relaunch(r !== 0);
+      };
+      rt.frameHooks.push(hook);
+      return;
+    }
     N.showMessage("PokeRogue could not start\n\n" + String(e).replace(/^TypeError: /, "") + "\n\n" +
       (net ? "Check that Wi-Fi is connected, then restart the app.\n\n" : "") +
       "Log: ux0:data/pokerogue/log.txt\nPress START + SELECT to quit.");

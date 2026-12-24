@@ -88,13 +88,17 @@
       if (!r) return;
       const el = imeTarget;
       imeTarget = null;
-      if (!r.ok) return;
+      // js/modal_nav.js moves its cursor: to the next field, to the form's first button after the
+      // last field, or back to this field when the keyboard was cancelled. (Elements only, no text.)
+      if (!r.ok) { if (rt.onFormTextDone) rt.onFormTextDone(el, null, false); return; }
       el.value = r.text;
       el.dispatchEvent(new Event("input", { bubbles: true }));
       el.dispatchEvent(new Event("change", { bubbles: true }));
       const all = g.document.querySelectorAll("input");
       const next = all[all.indexOf(el) + 1];
-      if (next && next.type === "password" && !next.readOnly) g.setTimeout(() => next.focus(), 0);
+      const follow = next && next.type === "password" && !next.readOnly ? next : null;
+      if (follow) g.setTimeout(() => follow.focus(), 0);
+      if (rt.onFormTextDone) rt.onFormTextDone(el, follow, true);
       return;
     }
     const el = g.document.activeElement;

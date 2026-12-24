@@ -207,7 +207,7 @@ static char *module_normalize(JSContext *ctx, const char *base, const char *name
 #define BYTECODE_SALT "pkr-bytecode-4" // -3: Phaser's chunk with its source (see bytecode_write_flags); -4: Phaser 4's too
 // gamefix.c's rewrites are in the compiled code: a new set of them (or gamefix=0) must not find code
 // compiled with another. Bump with every change to its FIXES.
-#define GAMEFIX_SALT "gamefix-25"
+#define GAMEFIX_SALT "gamefix-27-fork2" // the fork has rules of its own: a salt upstream won't use
 // .qbc4: each file ends with a checksum of its bytes (BC_MAGIC and their Adler-32). The engine
 // trusts compiled code as it reads it, so a file damaged on the memory card could crash every
 // start; one that doesn't match is deleted and its module compiled again.
@@ -276,6 +276,13 @@ static void bytecode_cleanup(void) {
     struct dirent *e;
     while ((e = readdir(d))) {
         char path[900];
+        char *miss = strstr(e->d_name, ".miss"); // gamefix.c's note beside a file: goes with it
+        if (miss) {
+            snprintf(path, sizeof path, "%s/%.*s%s", dir, (int)(miss - e->d_name), e->d_name, BYTECODE_EXT);
+            struct stat st;
+            if (stat(path, &st) != 0) snprintf(path, sizeof path, "%s/%s", dir, e->d_name), remove(path);
+            continue;
+        }
         bool old_format = strstr(e->d_name, ".qbc") && !strstr(e->d_name, BYTECODE_EXT); // 21 MB with sources
         if (!old_format && !strstr(e->d_name, BYTECODE_EXT)) continue;
         snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
@@ -559,7 +566,7 @@ static JSModuleDef *module_load(JSContext *ctx, const char *url, void *opaque) {
         overlay_present(msg);
         double t = host_now_ms();
         size_t flen = 0;
-        char *fixed = gamefix_source(url, src, len, &flen);
+        char *fixed = gamefix_source(url, bc_path, src, len, &flen);
         if (fixed) free(src), src = fixed, len = flen;
         fn = JS_Eval(ctx, src, len, url, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
         // Source that doesn't compile and came from the disk cache: the copy may be damaged, and
@@ -572,7 +579,7 @@ static JSModuleDef *module_load(JSContext *ctx, const char *url, void *opaque) {
                 free(src);
                 src = again;
                 if (!by_url) bytecode_path(url, src, len, bc_path, sizeof bc_path);
-                if ((fixed = gamefix_source(url, src, len, &flen))) free(src), src = fixed, len = flen;
+                if ((fixed = gamefix_source(url, bc_path, src, len, &flen))) free(src), src = fixed, len = flen;
                 fn = JS_Eval(ctx, src, len, url, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
             } else {
                 free(again);
@@ -587,6 +594,7 @@ static JSModuleDef *module_load(JSContext *ctx, const char *url, void *opaque) {
         return NULL;
     }
     bytecode_note_loaded(bc_path);
+    gamefix_loaded(url, bc_path);
     JSModuleDef *m = JS_VALUE_GET_PTR(fn);
     JSValue meta = JS_GetImportMeta(ctx, m);
     JS_SetPropertyStr(ctx, meta, "url", JS_NewString(ctx, url));
@@ -842,6 +850,8 @@ static JSValue n_wait_writes(JSContext *ctx, JSValueConst this_val, int argc, JS
     return JS_UNDEFINED;
 }
 
+bool g_pad_read_by_game;
+
 // The same array as the previous call while nothing changed (js/input.js then keeps its pad objects).
 static JSValue n_gamepads(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     static plat_gamepad last[4];
@@ -849,7 +859,9 @@ static JSValue n_gamepads(JSContext *ctx, JSValueConst this_val, int argc, JSVal
     static int last_n = -1;
     static JSValue last_arr; // valid once last_n >= 0
     plat_gamepad pads[4];
+    g_pad_read_by_game = true;
     int n = plat_gamepads(pads, 4);
+    g_pad_read_by_game = false;
     if (osk_mutes_pad() || link_mutes_pad()) // the built-in keyboard or a shown link has the controls
         for (int i = 0; i < n; i++) memset(pads[i].axes, 0, sizeof pads[i].axes), memset(pads[i].buttons, 0, sizeof pads[i].buttons);
     bool same = n == last_n;
@@ -1151,6 +1163,14 @@ static JSValue n_show_message(JSContext *ctx, JSValueConst this_val, int argc, J
     return JS_UNDEFINED;
 }
 
+// bootCover(text | null): the loading screen kept up, with this text, while the game starts (main.c)
+static JSValue n_boot_cover(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    const char *msg = JS_IsNull(argv[0]) || JS_IsUndefined(argv[0]) ? NULL : JS_ToCString(ctx, argv[0]);
+    host_boot_cover(msg);
+    JS_FreeCString(ctx, msg);
+    return JS_UNDEFINED;
+}
+
 // showLink(url, caption): a link the game opens, as a QR code over the game (dialogs.c)
 static JSValue n_show_link(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     const char *url = JS_ToCString(ctx, argv[0]);
@@ -1159,6 +1179,14 @@ static JSValue n_show_link(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     JS_FreeCString(ctx, url);
     JS_FreeCString(ctx, cap);
     return JS_UNDEFINED;
+}
+
+// gamefixMissed(): gamefix.c's rules that don't fit the files loaded so far (js/compat.js)
+static JSValue n_gamefix_missed(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    char *s = gamefix_missed();
+    JSValue v = JS_NewString(ctx, s ? s : "");
+    free(s);
+    return v;
 }
 
 // notice(text): a message over the game until a button is pressed (dialogs.c)
@@ -1379,9 +1407,186 @@ static JSValue n_parse_revived(JSContext *ctx, JSValueConst this_val, int argc, 
     return out;
 }
 
-// relaunch(): location.reload, done by restarting the app after this frame (main.c)
+// saveJSON(value) -> what JSON.stringify(value, (k, v) => typeof v == "bigint" ? v <= 0x80000000 ?
+// Number(v) : v.toString() : v) gives, or undefined for the caller to ask JSON.stringify itself: for
+// anything whose text isn't plain here (boxed values, proxies, a negative BigInt, a lone surrogate,
+// deep or cyclic data). js/core.js __pkrSaveJSON, gamefix.c "saves written with fewer calls": the
+// engine calls a replacer for each of a save's ~23,000 members, ~2,000 of them BigInts.
+typedef struct {
+    JSContext *ctx;
+    char *buf;
+    size_t len, cap;
+    JSAtom to_json;
+    JSClassID object_class;
+} save_json;
+
+enum { SJ_ERROR = -2, SJ_BAIL = -1, SJ_NONE = 0, SJ_OK = 1 }; // SJ_NONE: undefined or a function (no text)
+
+static bool sj_room(save_json *w, size_t n) {
+    if (w->len + n <= w->cap) return true;
+    size_t cap = w->cap ? w->cap : 65536;
+    while (cap < w->len + n) cap += cap / 2;
+    char *b = realloc(w->buf, cap);
+    if (!b) return false;
+    w->buf = b, w->cap = cap;
+    return true;
+}
+
+static int sj_put(save_json *w, const char *s, size_t n) {
+    if (!sj_room(w, n)) return SJ_BAIL;
+    memcpy(w->buf + w->len, s, n);
+    w->len += n;
+    return SJ_OK;
+}
+
+static int sj_quote(save_json *w, const char *s, size_t n) {
+    if (!sj_room(w, n * 6 + 2)) return SJ_BAIL;
+    char *o = w->buf + w->len;
+    *o++ = '"';
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '"' || c == '\\') *o++ = '\\', *o++ = (char)c;
+        else if (c >= 0x20) {
+            if (c == 0xED && i + 1 < n && (unsigned char)s[i + 1] >= 0xA0) return SJ_BAIL; // a lone surrogate
+            *o++ = (char)c;
+        } else {
+            static const char esc[32] = {['\b'] = 'b', ['\t'] = 't', ['\n'] = 'n', ['\f'] = 'f', ['\r'] = 'r'};
+            *o++ = '\\';
+            if (esc[c]) *o++ = esc[c];
+            else o += sprintf(o, "u%04x", c);
+        }
+    }
+    *o++ = '"';
+    w->len = (size_t)(o - w->buf);
+    return SJ_OK;
+}
+
+static int sj_quote_value(save_json *w, JSValueConst v) {
+    size_t n;
+    const char *s = JS_ToCStringLen(w->ctx, &n, v);
+    if (!s) return SJ_ERROR;
+    int r = sj_quote(w, s, n);
+    JS_FreeCString(w->ctx, s);
+    return r;
+}
+
+// v is owned by the caller; key (an atom, or an array index when key is JS_ATOM_NULL) for toJSON
+static int sj_value(save_json *w, JSValueConst v, JSAtom key, int64_t index, int depth) {
+    JSContext *ctx = w->ctx;
+    if (JS_IsString(v)) return sj_quote_value(w, v);
+    if (JS_IsNumber(v)) {
+        if (JS_VALUE_GET_TAG(v) == JS_TAG_INT) {
+            char t[16];
+            return sj_put(w, t, (size_t)sprintf(t, "%d", JS_VALUE_GET_INT(v)));
+        }
+        double d;
+        JS_ToFloat64(ctx, &d, v);
+        if (!isfinite(d)) return sj_put(w, "null", 4);
+    } else if (JS_IsNull(v)) {
+        return sj_put(w, "null", 4);
+    } else if (JS_IsBool(v)) {
+        return JS_VALUE_GET_BOOL(v) ? sj_put(w, "true", 4) : sj_put(w, "false", 5);
+    } else if (JS_IsUndefined(v) || JS_IsSymbol(v)) {
+        return SJ_NONE;
+    }
+    if (!JS_IsObject(v)) { // a number's or a BigInt's digits
+        size_t n;
+        const char *s = JS_ToCStringLen(ctx, &n, v);
+        if (!s) return SJ_ERROR;
+        int r;
+        if (!JS_IsBigInt(v)) r = sj_put(w, s, n);
+        else if (s[0] == '-') r = SJ_BAIL;
+        else if (n < 10 || (n == 10 && strcmp(s, "2147483648") <= 0)) r = sj_put(w, s, n);
+        else r = sj_quote(w, s, n);
+        JS_FreeCString(ctx, s);
+        return r;
+    }
+    if (depth > 64) return SJ_BAIL; // (a cycle ends here too: JSON.stringify throws its error)
+    JSValue f = JS_GetProperty(ctx, v, w->to_json);
+    if (JS_IsException(f)) return SJ_ERROR;
+    if (JS_IsFunction(ctx, f)) {
+        JSValue k = key != JS_ATOM_NULL ? JS_AtomToString(ctx, key) : JS_UNDEFINED;
+        if (key == JS_ATOM_NULL) {
+            char t[24];
+            sprintf(t, "%lld", (long long)index);
+            k = JS_NewString(ctx, t);
+        }
+        JSValue r = JS_Call(ctx, f, v, 1, (JSValueConst *)&k);
+        JS_FreeValue(ctx, k);
+        JS_FreeValue(ctx, f);
+        if (JS_IsException(r)) return SJ_ERROR;
+        // its answer is written as it is (a toJSON of its own isn't asked)
+        JSAtom saved = w->to_json;
+        int ret = SJ_BAIL;
+        if (!JS_IsObject(r)) {
+            ret = sj_value(w, r, key, index, depth + 1);
+        } else {
+            JSValue again = JS_GetProperty(ctx, r, saved);
+            bool plain = JS_IsUndefined(again);
+            if (JS_IsException(again)) ret = SJ_ERROR;
+            JS_FreeValue(ctx, again);
+            if (plain) ret = sj_value(w, r, key, index, depth + 1);
+        }
+        JS_FreeValue(ctx, r);
+        return ret;
+    }
+    JS_FreeValue(ctx, f);
+    if (JS_IsFunction(ctx, v)) return SJ_NONE;
+    if (JS_IsArray(v)) {
+        int64_t n;
+        if (JS_GetLength(ctx, v, &n) < 0) return SJ_ERROR;
+        int r = sj_put(w, "[", 1);
+        for (int64_t i = 0; i < n && r > 0; i++) {
+            if (i && (r = sj_put(w, ",", 1)) < 0) break;
+            JSValue e = JS_GetPropertyInt64(ctx, v, i);
+            r = JS_IsException(e) ? SJ_ERROR : sj_value(w, e, JS_ATOM_NULL, i, depth + 1);
+            JS_FreeValue(ctx, e);
+            if (r == SJ_NONE) r = sj_put(w, "null", 4);
+        }
+        return r < 0 ? r : sj_put(w, "]", 1);
+    }
+    if (JS_GetClassID(v) != w->object_class) return SJ_BAIL;
+    JSPropertyEnum *tab;
+    uint32_t n;
+    if (JS_GetOwnPropertyNames(ctx, &tab, &n, v, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) < 0) return SJ_ERROR;
+    int r = sj_put(w, "{", 1);
+    bool any = false;
+    for (uint32_t i = 0; i < n && r > 0; i++) {
+        size_t start = w->len, kl;
+        JSValue e = JS_GetProperty(ctx, v, tab[i].atom);
+        const char *k = JS_IsException(e) ? NULL : JS_AtomToCStringLen(ctx, &kl, tab[i].atom);
+        if (!k) r = SJ_ERROR;
+        else if ((!any || (r = sj_put(w, ",", 1)) > 0) && (r = sj_quote(w, k, kl)) > 0 && (r = sj_put(w, ":", 1)) > 0)
+            r = sj_value(w, e, tab[i].atom, 0, depth + 1);
+        JS_FreeCString(ctx, k);
+        JS_FreeValue(ctx, e);
+        if (r == SJ_NONE) w->len = start, r = SJ_OK; // no text: the member is left out
+        else any = true;
+    }
+    JS_FreePropertyEnum(ctx, tab, n);
+    return r < 0 ? r : sj_put(w, "}", 1);
+}
+
+static JSValue n_save_json(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    if (argc < 1 || !JS_IsObject(argv[0])) return JS_UNDEFINED;
+    save_json w = {.ctx = ctx, .to_json = JS_NewAtom(ctx, "toJSON")};
+    JSValue plain = JS_NewObject(ctx);
+    w.object_class = JS_GetClassID(plain);
+    JS_FreeValue(ctx, plain);
+    JSAtom root = JS_NewAtom(ctx, "");
+    int r = sj_value(&w, argv[0], root, 0, 0);
+    JSValue out = r == SJ_OK ? JS_NewStringLen(ctx, w.buf, w.len) : r == SJ_ERROR ? JS_EXCEPTION : JS_UNDEFINED;
+    free(w.buf);
+    JS_FreeAtom(ctx, root);
+    JS_FreeAtom(ctx, w.to_json);
+    return out;
+}
+
+// relaunch(toStart): location.reload, done by restarting the app after this frame (main.c);
+// toStart: to the start screen instead of back into the same game (js/bootstrap.js, no connection)
 static JSValue n_relaunch(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     g_relaunch = true;
+    g_relaunch_to_start = argc > 0 && JS_ToBool(ctx, argv[0]);
     return JS_UNDEFINED;
 }
 
@@ -1409,14 +1614,17 @@ static const JSCFunctionListEntry native_funcs[] = {
     JS_CFUNC_DEF("randomBytes", 1, n_random_bytes),
     JS_CFUNC_DEF("showLink", 2, n_show_link),
     JS_CFUNC_DEF("notice", 1, n_notice),
+    JS_CFUNC_DEF("gamefixMissed", 0, n_gamefix_missed),
     JS_CFUNC_DEF("pickFile", 3, n_pick_file),
     JS_CFUNC_DEF("pickPoll", 0, n_pick_poll),
     JS_CFUNC_DEF("choose", 2, n_choose),
     JS_CFUNC_DEF("choicePoll", 0, n_choice_poll),
-    JS_CFUNC_DEF("relaunch", 0, n_relaunch),
+    JS_CFUNC_DEF("relaunch", 1, n_relaunch),
     JS_CFUNC_DEF("setPerfTag", 1, n_set_perf_tag),
     JS_CFUNC_DEF("parseRevived", 5, n_parse_revived),
+    JS_CFUNC_DEF("saveJSON", 1, n_save_json),
     JS_CFUNC_DEF("showMessage", 1, n_show_message),
+    JS_CFUNC_DEF("bootCover", 1, n_boot_cover),
     JS_CFUNC_DEF("memoryUsage", 0, n_memory_usage),
     JS_CFUNC_DEF("imeOpen", 4, n_ime_open),
     JS_CFUNC_DEF("imePoll", 0, n_ime_poll),
@@ -1464,6 +1672,7 @@ JSContext *host_js_init(void) {
 #endif
     JS_SetPropertyStr(ctx, native, "baseURL", JS_NewString(ctx, g_cfg.base_url));
     JS_SetPropertyStr(ctx, native, "jsDir", JS_NewString(ctx, g_cfg.js_dir));
+    JS_SetPropertyStr(ctx, native, "version", JS_NewString(ctx, host_version_string()));
     JS_SetPropertyStr(ctx, native, "dataDir", JS_NewString(ctx, g_cfg.data_dir));
 #ifdef PKR_DEBUG
     JS_SetPropertyStr(ctx, native, "debug", JS_TRUE); // debug build: debug.js, the probes' hooks

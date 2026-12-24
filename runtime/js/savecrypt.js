@@ -123,6 +123,7 @@
       N.log("[savecrypt] native AES for the game's save encryption");
     } catch (e) {
       N.log("[savecrypt] keeping crypto-js: " + e.message);
+      rt.compat.add("save encryption", "js/savecrypt.js: " + e.message);
     }
     return true;
   }

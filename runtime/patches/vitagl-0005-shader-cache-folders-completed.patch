@@ -1,0 +1,23 @@
+diff --git a/source/vgl.c b/source/vgl.c
+index 014e790..9fcad1e 100644
+--- a/source/vgl.c
++++ b/source/vgl.c
+@@ -207,10 +207,15 @@ GLboolean vglInitWithCustomSizes(int pool_size, int width, int height, int ram_p
+ 	sprintf(fname, "%s/v", vgl_shader_cache_path);
+ 	sceIoMkdir(fname, 0777);
+ 	char dirname[256];
+-	sprintf(dirname, "%s/00", fname);
+-	GLboolean skip_creation = sceIoMkdir(dirname, 0777) != 0;
++	// Patched (pokerogue-vita): the 512 folders are complete when the last one made (f/FF) is there.
++	// Upstream took v/00 for all of them, so a first start that was closed while they were being
++	// made left the rest missing for good, and every shader that hashed into a missing folder was
++	// compiled again at every start (its cache file could not be created).
++	SceIoStat last_dir;
++	sprintf(dirname, "%s/f/FF", vgl_shader_cache_path);
++	GLboolean skip_creation = sceIoGetstat(dirname, &last_dir) >= 0;
+ 	if (!skip_creation) {
+-		for (int i = 1; i <= 0xFF; i++) {
++		for (int i = 0; i <= 0xFF; i++) {
+ 			sprintf(dirname, "%s/%02X", fname, i);
+ 			sceIoMkdir(dirname, 0777);
+ 		}

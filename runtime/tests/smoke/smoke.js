@@ -472,44 +472,43 @@ async function run() {
     eq(run(plain), "built, added at 0, |, destroyed, |, built, added at 0, |, same object first in the UI, destroyed, |, built, added at 0", "plain");
     eq(run(fixed), "|, |, |, built, added at 0, same object first in the UI, destroyed, |, built, added at 0", "rewritten");
   });
-  await check("gamefix: music loads without AudioDecoder", async () => {
-    if (typeof globalThis.__pkrLoadBgm !== "function") return "js/audio.js set no loader";
-    const fixed = await import("./assets/bgm-Pk7rTstG.js"); // a chunk: src/gamefix.c rewrites it
-    const text = await (await fetch("./assets/bgm-Pk7rTstG.js")).text();
+  await check("gamefix: a trainer's party builds its battle info only when it is used, same result", async () => {
+    const fixed = await import("./assets/trainer-Pk7rTstC.js"); // a chunk: src/gamefix.c rewrites it
+    const text = await (await fetch("./assets/trainer-Pk7rTstC.js")).text();
     const plain = new Function(text.replace(/export (function|class)/g, "$1") + "\nreturn { make };")();
-    const M = { Loader: { Events: { FILE_LOAD_ERROR: "loaderror" } } };
-    const make = (mod, missing) => {
-      const log = [], handlers = {};
-      class Base {
-        constructor() {
-          const store = () => { const m = new Map(); return { exists: (k) => m.has(k), get: (k) => m.get(k), add: (k, v) => m.set(k, v), remove: (k) => m.delete(k) }; };
-          this.cache = { audio: store(), binary: store() };
-          this.sound = { context: new AudioContext() };
-          // The loader as the game leaves it: nothing queued, so start() completes no audio file.
-          this.load = { once: (ev, f) => (handlers[ev] = f), on: (ev, f) => (handlers[ev] = f), off: () => {}, start: () => log.push("start") };
-        }
-        async loadBgmBytes(key) { // the game's: a load error rejects
-          log.push("bytes " + key);
-          await sleep(10); // as the loader reports an error: later
-          if (missing) throw Error("Failed to load BGM bytes: " + key);
-          this.cache.binary.add(key, true);
-          return makeWav();
-        }
+    const run = (mod, builds) => {
+      const log = [], ui = [];
+      class Info {
+        constructor(name) { this.name = name; this.shown = "nothing"; }
+        updateInfo(p, instant) { this.shown = p.name + " " + p.hp; if (!builds) log.push("updated " + p.name + (instant ? " at once" : "")); return Promise.resolve(); }
+        show() { log.push("shows " + this.shown); }
+        destroy() { log.push("destroyed " + this.name); }
       }
-      return { scene: new (mod.make(M, Base))(), log };
+      const b = { fieldUI: { addAt: (o, i) => { ui.splice(i, 0, o); if (!builds) log.push("added " + o.name); } } };
+      const { BattleScene } = mod.make(b, Info, log);
+      const s = new BattleScene();
+      const wild = s.addEnemyPokemon("W", 0); // not a trainer's: as before
+      const party = ["A", "B", "C"].map((n) => s.addEnemyPokemon(n, 1));
+      log.push("|");
+      party[1].hp = 7;
+      const all = [wild, ...party].map((p) => p.updateInfo(false)); // as updatePartyForModifiers does
+      if (!all.every((r) => r && typeof r.then === "function")) log.push("updateInfo without a promise");
+      log.push("|");
+      party[0].showInfo(); party[1].showInfo(); // sent out, then a switch
+      party[1].hp = 3; party[1].updateInfo(false); party[1].showInfo();
+      log.push("|");
+      for (const p of [wild, ...party]) p.destroy();
+      return builds ? log.filter((l) => !/^(built|destroyed) /.test(l)).join(", ") : log.join(", ");
     };
-    const settled = (p) => Promise.race([p.then(() => "resolved", (e) => "rejected: " + e.message), sleep(1000).then(() => "pending")]);
-    const p = make(plain, false);
-    eq(await settled(p.scene.loadBgm("heal")), "pending", "plain");
-    const f = make(fixed, false);
-    eq(await settled(f.scene.loadBgm("heal")), "resolved", "rewritten");
-    const buf = f.scene.cache.audio.get("heal");
-    if (!buf || Math.abs(buf.duration - 0.1) > 0.01) return "not decoded into the audio cache: " + (buf && buf.duration);
-    if (f.scene.cache.binary.exists("heal")) return "bytes kept";
-    eq(await settled(f.scene.loadBgm("heal")), "resolved", "again");
-    eq(f.log.join(", "), "bytes heal", "loads"); // the second call: from the cache
-    const m = make(fixed, true);
-    eq(await settled(m.scene.loadBgm("gone")), "rejected: Failed to load BGM bytes: gone", "missing");
+    // what the player sees and the order of everything else is the same; only when the boxes are built differs
+    eq(run(fixed, true), run(plain, true), "shown");
+    eq(run(plain, false), "built W, added W, built A, added A, built B, added B, built C, added C, |, updated W, updated A, updated B, updated C, |, " +
+      "shows A 10, shows B 7, updated B, shows B 3, |, destroyed W, destroyed A, destroyed B, destroyed C", "plain");
+    eq(run(fixed, false), "built W, added W, |, updated W, |, built A, added A, updated A at once, shows A 10, built B, added B, updated B at once, shows B 7, " +
+      "updated B, shows B 3, |, destroyed W, destroyed A, destroyed B", "rewritten");
+    const off = globalThis.__rt.lazyTrainerInfo;
+    globalThis.__rt.lazyTrainerInfo = false; // the switch: as published
+    try { eq(run(fixed, false), run(plain, false), "switched off"); } finally { globalThis.__rt.lazyTrainerInfo = off; }
   });
   await check("gamefix: the enemy's move choice keeps answers and speeds within one choice, same result", async () => {
     const fixed = await import("./assets/ai-Pk7rTst9.js"); // a chunk: src/gamefix.c rewrites it
@@ -679,14 +678,88 @@ async function run() {
     const err = (mk) => { try { mk.makeGameData(GameStats, Egg, Ribbons).parseSystemData(bad); return "none"; } catch (e) { return e.name; } };
     eq(err(fixed), err(plain), "error");
   });
+  await check("gamefix: a save is written and uploaded as the same text with fewer calls", async () => {
+    const fixed = await import("./assets/save-Pk7rTstK.js"); // a chunk: src/gamefix.c rewrites it
+    const text = await (await fetch("./assets/save-Pk7rTstK.js")).text();
+    const plain = new Function(text.replace(/export function/g, "function") + "\nreturn { makeSave };")();
+    class Mon { constructor(id) { this.id = id; this.species = { big: id }; this.drop = undefined; } toJSON() { return { ...this, species: this.id * 2, list: [undefined, () => 1, null, NaN, -0, 1e21, 0.1] }; } }
+    class Keyed { toJSON(k) { return "key " + k; } }
+    const system = { trainerId: 7, dexData: {}, names: ["Pok\u00e9mon \u2640 \ud83d\ude00", "q\"\\/\n\t\u0001\u007f\u2028", ""], when: new Date(0), inf: Infinity, no: undefined, fn() {},
+      edge: [0n, 2147483647n, 2147483648n, 2147483649n, 2n ** 70n], neg: -2147483649, k: new Keyed(), ks: [new Keyed()], empty: {}, none: [], nested: [[[]], [{ a: [{}] }]], bool: [true, false],
+      "odd \"key\"": 1, 5: "index key", map: new Map([[1, 2]]), proto: Object.create({ inherited: 1 }) };
+    for (let i = 1; i < 60; i++) system.dexData[i] = { caughtAttr: BigInt(i) << BigInt(i), seenAttr: BigInt(i), ivs: [i, i / 3, -i], s: null };
+    const session = { seed: "abc", party: [new Mon(1), new Mon(2)], money: 1234.5, waveIndex: 3 };
+    const run = async (mod) => {
+      const store = {}, posts = [];
+      const noop = () => {};
+      const O = { ui: { savingIcon: { show: noop, hide: noop } }, sessionSlotId: 2, phaseManager: {} };
+      const oe = {};
+      const { Api, GameData } = mod.makeSave(O, { username: "u" }, oe, (t) => t, (n) => "session" + n, {}, "client-1", async () => [true], (t) => t);
+      oe.savedata = new Api();
+      oe.savedata.doPost = async (url, body) => { posts.push(url, body); return { text: async () => "" }; };
+      const d = new GameData();
+      d.getSystemSaveData = () => system; d.getSessionSaveData = () => session; d.validateSystemData = () => true;
+      const proto = Object.getPrototypeOf(globalThis.localStorage), orig = proto.setItem;
+      proto.setItem = function (k, v) { store[k] = v; };
+      let ok;
+      try { ok = await d.saveAll(true, true); } finally { proto.setItem = orig; }
+      // a second upload alone, after a change: nothing kept from the first
+      session.money++;
+      await oe.savedata.updateAll({ system, session, sessionSlotId: undefined, clientSessionId: "c" });
+      session.money--;
+      return JSON.stringify([ok, store, posts]);
+    };
+    const s0 = globalThis.__pkrSaveStats();
+    const f = await run(fixed), s1 = globalThis.__pkrSaveStats(), p = await run(plain);
+    eq(f, p, "texts");
+    eq(p.length > 5000, true, "the save was written");
+    eq(s1.reused - s0.reused, 2, "texts reused for the upload");
+    // what saveJSON itself writes, and what it leaves to JSON.stringify
+    const N = globalThis.__native, rep = (k, v) => (typeof v == "bigint" ? (v <= 0x80000000 ? Number(v) : v.toString()) : v);
+    for (const [name, o] of [["session", session], ["edges", { e: system.edge, n: system.names, k: system.k, ks: system.ks, d: system.dexData, o: [system.fn, system.inf], u: undefined }]])
+      eq(N.saveJSON(o), JSON.stringify(o, rep), "native: " + name);
+    const loop = {}; loop.self = loop;
+    for (const [name, o] of [["a negative BigInt", { a: -5n }], ["a boxed value", { a: new Number(1) }], ["a lone surrogate", { a: "\ud800" }], ["a cycle", loop], ["a Map", { m: new Map() }]])
+      eq(N.saveJSON(o), undefined, name);
+    let threw = "";
+    try { N.saveJSON({ toJSON() { throw new Error("mine"); } }); } catch (e) { threw = e.message; }
+    eq(threw, "mine", "an exception");
+  });
+  await check("gamefix: the shop's TM lists are worked out once per opening, same offers", async () => {
+    const fixed = await import("./assets/shop-Pk7rTstG.js"); // a chunk: src/gamefix.c rewrites it
+    const text = await (await fetch("./assets/shop-Pk7rTstG.js")).text();
+    const plain = new Function(text.replace(/export function/g, "function") + "\nreturn { makeShop };")();
+    const run = async (mod) => {
+      let lists = 0;
+      const seen = [];
+      const { Pokemon, Phase } = mod.makeShop(() => { lists++; }, (party) => { for (let i = 0; i < 3; i++) seen.push(tms(party)); });
+      const tms = (party) => party.map((p) => { const l = p.getCompatibleTms(true, true, true); const r = l.join(); l.length = 0; return r; }).join("/");
+      const party = [1, 2].map((n) => Object.assign(new Pokemon(), { species: { getTms: () => [1, 2, 3, 4, 5, 6 + n] }, getFormKey: () => "", getFusionFormKey: () => null,
+        fusionSpecies: n === 2 ? { getTms: () => [9, 1] } : null, moveset: [{ moveId: n }], usedTMs: [3], getLevelMoves: () => [[1, 5]] }));
+      const phase = Object.assign(new Phase(), { getPoolType: () => 0, getModifierCount: () => 3, getModifierTypeOptions(n) { seen.push(party[0].getCompatibleTms().join()); return [n, tms(party)]; } });
+      seen.push(phase.start(party));
+      const during = lists;
+      party[0].usedTMs.push(4); // a TM used: the next opening must see it
+      seen.push(tms(party), phase.start(party));
+      // an error in the pool's code leaves nothing kept
+      phase.getPoolType = () => { throw new Error("x"); };
+      try { phase.start(party); } catch (e) { seen.push(e.message); }
+      party[1].usedTMs.push(2);
+      seen.push(tms(party));
+      return [JSON.stringify(seen), during];
+    };
+    const f = await run(fixed), p = await run(plain);
+    eq(f[0], p[0], "lists and offers");
+    eq(f[1] + "/" + p[1], "3/9", "lists worked out in one opening");
+  });
   await check("gamefix: the item transfer list rebuilds only when a quantity changes", async () => {
     const fixed = await import("./assets/party-Pk7rTst3.js"); // a chunk: src/gamefix.c rewrites it
     const text = await (await fetch("./assets/party-Pk7rTst3.js")).text();
-    const plain = new Function(text.replace(/export (function|class)/g, "$1") + "\nreturn { makeParty };")();
+    const plain = new Function(text.replace(/export (function|class)/g, "$1") + "\nreturn { makeParty, makeParty2 };")();
     const X = { MODIFIER_TRANSFER: 7, CHECK: 3 };
     // up/down presses with left/right quantity changes in between, on items and on cancel (4e3)
-    const run = (mod, mode) => {
-      const Party = mod.makeParty(X);
+    const run = (mod, mode, make) => {
+      const Party = mod[make](X);
       const ui = new Party();
       Object.assign(ui, { partyUiMode: mode, options: [0, 1, 2, 3, 4e3], optionsCursor: 0,
         transferQuantities: [3, 1, 5, 2], transferQuantitiesMax: [3, 4, 5, 2], rebuilds: 0, window: "" });
@@ -701,11 +774,13 @@ async function run() {
       }
       return { out: out.join(" "), rebuilds: ui.rebuilds };
     };
-    for (const mode of [X.MODIFIER_TRANSFER, X.CHECK]) {
-      const f = run(fixed, mode), p = run(plain, mode);
-      eq(f.out, p.out, "transfer list " + mode);
-      const want = mode === X.MODIFIER_TRANSFER ? 6 : 3; // first build + 2 left/right changes (+ 3 resets to the maximum)
-      if (f.rebuilds !== want) return "transfer list: " + f.rebuilds + " rebuilds, want " + want + " (plain " + p.rebuilds + ")";
+    for (const make of ["makeParty", "makeParty2"]) {
+      for (const mode of [X.MODIFIER_TRANSFER, X.CHECK]) {
+        const f = run(fixed, mode, make), p = run(plain, mode, make);
+        eq(f.out, p.out, make + ": transfer list " + mode);
+        const want = mode === X.MODIFIER_TRANSFER ? 6 : 3; // first build + 2 left/right changes (+ 3 resets to the maximum)
+        if (f.rebuilds !== want) return make + ": transfer list: " + f.rebuilds + " rebuilds, want " + want + " (plain " + p.rebuilds + ")";
+      }
     }
   });
   await check("net: Blob, object URLs and FileReader", async () => {
@@ -730,6 +805,23 @@ async function run() {
     eq(localStorage.getItem("smoke"), null, "removed");
     document.cookie = "smoke=yes; path=/";
     if (!document.cookie.includes("smoke=yes")) return "cookie not set: " + document.cookie;
+  });
+  await check("storage: the game's Gamepad Support setting is stored as on, the rest of the settings untouched", async () => {
+    const rt = globalThis.__rt, before = localStorage.getItem("settings");
+    const off = '{"meta":{"gameVersion":"1"},"audio":{"enableAudio":false},"gamepad":{"activeIndex":2,"enabled":false},"general":{"enableTouchControls":false}}';
+    try {
+      localStorage.setItem("settings", off);
+      eq(localStorage.getItem("settings"), off.replace('"enabled":false', '"enabled":true'), "switched off");
+      const on = off.replace('"enabled":false', '"enabled":true');
+      localStorage.setItem("settings", on); eq(localStorage.getItem("settings"), on, "on");
+      localStorage.setItem("settings", "not json \"enabled\":false"); eq(localStorage.getItem("settings"), "not json \"enabled\":false", "not JSON");
+      localStorage.setItem("other", off); eq(localStorage.getItem("other"), off, "another key");
+      rt.keepGamepadSupport = false;
+      localStorage.setItem("settings", off); eq(localStorage.getItem("settings"), off, "with the switch off: as the game wrote it");
+    } finally {
+      delete rt.keepGamepadSupport; localStorage.removeItem("other");
+      if (before === null) localStorage.removeItem("settings"); else localStorage.setItem("settings", before);
+    }
   });
   await check("storage: saved to the data folder by the writer thread", () => {
     const N = globalThis.__native, file = N.baseURL && String(N.baseURL).startsWith("https://offline.invalid") ? "localStorage-offline.json" : "localStorage.json";
@@ -875,6 +967,28 @@ async function run() {
   });
 
   // ------------------------------------------------------------ WebGL
+  // A shader that doesn't compile fails its program's link, twice, without stopping the app: on the
+  // Vita, vitaGL's shader cache wrote the missing program out and crashed (1.3.1, patches/vitagl-0004).
+  await check("webgl: a shader that doesn't compile fails its link (twice)", () => {
+    const c = document.createElement("canvas");
+    const gl = c.getContext("webgl");
+    if (!gl) return "no context";
+    const link = () => {
+      const p = gl.createProgram();
+      for (const [type, src] of [[gl.VERTEX_SHADER, "attribute vec2 pos; void main() { gl_Position = vec4(pos, 0.0, 1.0); }"],
+        [gl.FRAGMENT_SHADER, "precision mediump float; void main() { gl_FragColor = pkrNotDeclared; }"]]) {
+        const s = gl.createShader(type);
+        gl.shaderSource(s, src);
+        gl.compileShader(s);
+        gl.attachShader(p, s);
+      }
+      gl.linkProgram(p);
+      return gl.getProgramParameter(p, gl.LINK_STATUS);
+    };
+    const a = link(), b = link();
+    while (gl.getError()) { /* (drained: the failed links may leave one) */ }
+    return a || b ? "linked: " + a + ", " + b : true;
+  });
   await check("webgl: shaders compile and link (with a Cg-reserved identifier)", () => {
     const c = document.createElement("canvas");
     c.width = 960; c.height = 544;
@@ -1172,6 +1286,99 @@ async function run() {
     } finally {
       N.audioKept(10 * 1048576);
     }
+  });
+
+  // ------------------------------------------------------------ D-pad cursor for the game's windows (js/modal_nav.js)
+  await check("start cover: up from the game's loading scene to its first phase, with the loader's progress", async () => {
+    const rt = globalThis.__rt, N = globalThis.__native, saved = rt.renderer, native = N.bootCover, calls = [];
+    const battle = { phaseManager: { getCurrentPhase: () => phase } }, loading = { load: { totalToLoad: 10, progress: 0.43 } };
+    let phase = null;
+    N.bootCover = (t) => { calls.push(t); native(t); };
+    if (N.bootCover === native) return "can't watch bootCover";
+    rt.renderer = { game: { scene: { getScene: (k) => (k === "battle" ? battle : k === "loading" ? loading : null), scenes: [] } } };
+    try {
+      await nextFrame(); await nextFrame(); await nextFrame();
+      loading.load.progress = 1; await nextFrame(); await nextFrame();
+      phase = { phaseName: "SmokeFirstPhase" }; await nextFrame(); await nextFrame();
+      phase = null; await nextFrame(); await nextFrame(); // off for good
+      eq(calls, ["Starting PokeRogue\n\nGame data 43%", "Starting PokeRogue\n\nPreparing the game", null], "cover texts");
+    } finally { rt.renderer = saved; N.bootCover = native; native(null); }
+  });
+  await check("modal_nav: D-pad over a form's fields and buttons, cross, circle, keyboard closed", async () => {
+    const rt = globalThis.__rt;
+    if (!rt.modalNav || typeof rt.onFormTextDone !== "function") return "js/modal_nav.js not loaded";
+    // Stand-ins with the members of the game's FormModalUiHandler that modal_nav.js goes by.
+    const calls = [];
+    const obj = (name) => ({ name, visible: true, alpha: 1, tint: 0xffffff, setTint(t) { this.tint = t; }, clearTint() { this.tint = 0xffffff; } });
+    const modalContainer = obj("modal");
+    const field = (name) => {
+      const box = obj(name + " box"); box.parentContainer = modalContainer; box.list = [obj(name + " bg")];
+      return { box, input: { node: { name }, setFocus() { calls.push("focus " + name); } } };
+    };
+    const button = (name) => { const bg = obj(name); bg.parentContainer = modalContainer; bg.emit = (ev) => calls.push(ev + " " + name); return bg; };
+    const user = field("user"), pass = field("pass"), ok = button("ok"), back = button("back");
+    const h = {
+      active: true, modalContainer, inputs: [user.input, pass.input], inputContainers: [user.box, pass.box], buttonBgs: [ok, back],
+      processInput(b) { calls.push("game " + b); return false; }, cancelAction() { calls.push("cancel"); },
+    };
+    let handler = h;
+    // (A phase for js/bootstrap.js's [phase] lines too: expect-log.txt has the line it must log.)
+    let phase = { phaseName: "SmokeWaitPhase" };
+    // (And an input controller with the game's Gamepad Support switched off: js/bootstrap.js puts it back.)
+    const inputController = { gamepadSupport: false, setGamepadSupport(on) { this.gamepadSupport = on; } };
+    const battle = { ui: { getHandler: () => handler, overlayActive: false }, tweens: { getTweensOf: () => [] },
+      phaseManager: { getCurrentPhase: () => phase }, inputController };
+    setTimeout(() => { phase = { phaseName: "SmokeNextPhase" }; }, 1100);
+    const saved = rt.renderer;
+    rt.renderer = { game: { scene: { getScene: (k) => (k === "battle" ? battle : null), scenes: [] } } };
+    try {
+      await nextFrame(); await nextFrame();
+      const st = rt.modalNav.states.get(h);
+      if (!st) return "the window was not picked up";
+      const tinted = () => [user.box.list[0], pass.box.list[0], ok, back].filter((o) => o.tint !== 0xffffff).map((o) => o.name);
+      eq(tinted(), ["user bg"], "cursor at the start");
+      eq(h.processInput(1), true, "DOWN is taken"); eq(tinted(), ["pass bg"], "after DOWN");
+      h.processInput(0); h.processInput(0); eq(tinted(), ["back"], "UP wraps to the last button");
+      h.processInput(3); eq(tinted(), ["user bg"], "RIGHT wraps to the first field");
+      h.processInput(5); eq(calls, ["focus user"], "CROSS on a field");
+      rt.onFormTextDone(user.input.node, pass.input.node, true); eq(tinted(), ["pass bg"], "keyboard closed, password next");
+      rt.onFormTextDone(pass.input.node, null, true); eq(tinted(), ["ok"], "after the last field: the first button");
+      h.processInput(5); eq(calls, ["focus user", "pointerdown ok"], "CROSS on a button");
+      rt.onFormTextDone(pass.input.node, null, false); eq(tinted(), ["pass bg"], "keyboard cancelled: back on its field");
+      h.processInput(6); eq(calls.slice(2), ["cancel"], "CIRCLE");
+      eq(h.processInput(4), false, "submit is the game's"); eq(calls.slice(3), ["game 4"], "submit reached the game");
+      back.visible = false; h.processInput(0); eq(tinted(), ["user bg"], "a hidden button is skipped");
+      battle.ui.overlayActive = true; h.processInput(1); eq(calls.slice(4), ["game 1"], "behind an overlay the game gets the button");
+      battle.ui.overlayActive = false;
+      handler = { active: true }; await nextFrame(); await nextFrame();
+      eq(tinted(), [], "tint removed when the window closes");
+      await sleep(1300); // the first phase has ended: its line is logged
+      eq(inputController.gamepadSupport, true, "the game's Gamepad Support is put back on");
+      rt.keepGamepadSupport = false; inputController.gamepadSupport = false; await sleep(700);
+      eq(inputController.gamepadSupport, false, "left alone with the switch off");
+    } finally { rt.renderer = saved; delete rt.keepGamepadSupport; }
+  });
+
+  // js/compat.js: what doesn't fit this "game" is listed on every start (the second reads it beside
+  // the compiled code), and told in a message only when it is new.
+  await check("compat: rules that don't fit are listed at every start and told once", async () => {
+    const RULE = "hatched Pokemon build their battle info on use (hatch)", rt = globalThis.__rt, notices = rt.storageNotices || (rt.storageNotices = []);
+    const before = JSON.parse(__native.readFile("compat.json") || "null"), at = notices.length;
+    rt.compat.add("a sixth", "test"); // (the message names five)
+    const all = rt.compat.check(true), said = notices.splice(at).join("");
+    const rule = all.find((i) => i.what === RULE), file = all.find((i) => i.what === "changes to battle-scene");
+    if (!rule || !/^egg-Pk7rTstE\.js, not applied/.test(rule.why)) return "the rule: " + JSON.stringify(all);
+    if (!file || !all.some((i) => i.what === "all drawing speed-ups")) return "a missing file, no Phaser: " + JSON.stringify(all);
+    eq(all.some((i) => i.what === "changes to egg"), false, "a loaded file listed as missing");
+    if (!before) { if (!said.includes("speed-ups don't fit") || !/- and \d+ more/.test(said)) return "first start's message: " + said; }
+    else if (said !== (before.late.length ? said : "") || said.includes("battle-scene")) return "told again: " + said;
+    if (before && !said.includes("- found while playing")) return "found during play, not told at the next start: " + said;
+    rt.compat.add("found while playing", "test"); // from now on: kept for the next start, no message
+    eq(notices.length, at, "a message during play");
+    if (__native.waitWrites) __native.waitWrites();
+    const kept = JSON.parse(__native.readFile("compat.json"));
+    eq(kept.app, __native.version, "the app's version");
+    eq(kept.late.length + kept.told.filter((n) => n === "found while playing").length, 1, "kept once: " + JSON.stringify(kept));
   });
 
   // ------------------------------------------------------------ connection lost (last: it leaves its dialog open)

@@ -25,6 +25,7 @@ Linux (SDL2 + OpenGL ES 2), where most development and testing happens headless 
 | `js/core.js` | console, timers, rAF, events, URL, TextEncoder, base64, crypto, Intl polyfill |
 | `js/dom.js` | DOM tree, HTML parser, selectors, elements, document/window, FontFace, downloads, file inputs |
 | `js/canvas2d.js`, `js/webgl.js` | CanvasRenderingContext2D and WebGLRenderingContext on the natives |
+| `js/compat.js` | what did not fit this version of the game: listed in the log at every start (`[compat]`), a message on screen when it is new |
 | `js/net.js`, `js/storage.js` | fetch, XMLHttpRequest, Blob, FileReader; localStorage and cookies |
 | `js/input.js`, `js/audio.js` | navigator, keyboard/pointer events, Gamepad API, text fields; Web Audio |
 | `js/fastpath.js`, `js/fastpath4.js`, `js/lazy_ui.js`, `js/i18n_cache.js`, `js/savecrypt.js` | performance: native rendering paths, UI built on first use, translation cache, native save encryption |

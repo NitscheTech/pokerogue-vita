@@ -217,26 +217,4 @@
   Object.assign(g, { AudioContext, webkitAudioContext: AudioContext, AudioBuffer, AudioNode, GainNode, AudioParam,
     AudioBufferSourceNode, StereoPannerNode, PannerNode });
   rt.audioStub = !native;
-
-  // Music (1.1.16). Since the game's audio rewrite (log271, 2026-12-10) BackgroundMusic streams a
-  // track through WebCodecs' AudioDecoder where there is one, and otherwise calls the scene's
-  // loadBgm(key) and adds a Phaser sound. loadBgm only starts the loader and waits for the track's
-  // "filecomplete-audio-<key>" event; nothing queues the file, so without AudioDecoder (here) it
-  // never resolves: no music played, and a phase waiting for a jingle to end never ended (the party
-  // heal at the end of a biome stayed on its black fade, log303). src/gamefix.c ("music loaded
-  // without AudioDecoder") has loadBgm call this instead: the bytes come from the game's own
-  // loadBgmBytes (its URL, cache-busting and load-error rejection), are decoded and put in the audio
-  // cache, as the loader's audio files are; a track already in the cache resolves at once.
-  // localStorage PKR_BGM_LOAD=0 leaves the game's loadBgm as it is.
-  let bgmOff = false;
-  try { bgmOff = g.localStorage.getItem("PKR_BGM_LOAD") === "0"; } catch (e) { /* keep */ }
-  if (!bgmOff && typeof g.AudioDecoder === "undefined") {
-    g.__pkrLoadBgm = async function (scene, key) {
-      if (scene.cache.audio.exists(key)) return;
-      const bytes = await scene.loadBgmBytes(key);
-      scene.cache.binary.remove(key); // decoded below; the bytes aren't needed again
-      const buf = await scene.sound.context.decodeAudioData(bytes);
-      scene.cache.audio.add(key, buf);
-    };
-  }
 })(globalThis);

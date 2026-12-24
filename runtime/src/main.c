@@ -771,23 +771,52 @@ static void gc_during_loading(void) {
 
 // after_ms: how long the frame has run before the screen shows; from_gl: called from inside a GL
 // call (host_busy_before_build), which only draws.
+// The start of the game (js/bootstrap.js bootCover): from its loading scene to its first phase, the
+// game's frames alternate between seconds of JS (its code, the species data, the title screen:
+// 5.5, 9.8 and 4.4 s on the console, fork log of 2026-12-21) and a still black canvas, so the
+// screen went black, "Loading", black, "Loading". While a cover text is set, the loading screen
+// stays up with it: drawn over every frame the game presents, and from 0.4 s into a long one.
+static char boot_cover[96];
+static int busy_tick;
+void host_boot_cover(const char *text) {
+    if (!text != !boot_cover[0]) host_log("[busy] start cover %s", text ? "on" : "off");
+    snprintf(boot_cover, sizeof boot_cover, "%s", text ? text : "");
+}
+static void busy_text(char *text, size_t n) {
+    static const char *dots[] = {"Loading   ", "Loading.  ", "Loading.. ", "Loading..."};
+    const char *d = dots[busy_tick % 4];
+    int pre_total, pre_left = gl_precompile_left(&pre_total);
+    if (boot_cover[0]) snprintf(text, n, "%s\n\n%s", boot_cover, d);
+    else if (pre_left) snprintf(text, n, "%s\n\nPreparing shaders %d/%d", d, pre_total - pre_left, pre_total);
+    else snprintf(text, n, "%s", d);
+}
+// After the game's frame is drawn, before it is presented.
+static void boot_cover_draw(void) {
+    static double last;
+    if (!boot_cover[0] || !g_cfg.busy_after_ms) return;
+    double now = host_now_ms();
+    if (now - last >= BUSY_EVERY_MS) last = now, busy_tick++;
+    char text[200];
+    busy_text(text, sizeof text);
+    overlay_busy_draw(text);
+    gl_restore_state();
+}
+
 static void busy_draw(double after_ms, bool from_gl) {
     static double last;
-    static int tick;
     if (!in_frame_js || !g_cfg.busy_after_ms || overlay_active()) return;
     double now = host_now_ms();
-    if (now - phase_t0 < after_ms || now - last < (after_ms < BUSY_EVERY_MS ? after_ms : BUSY_EVERY_MS))
+    double shown_after = boot_cover[0] && after_ms > BUSY_EVERY_MS ? BUSY_EVERY_MS : after_ms;
+    if (now - phase_t0 < shown_after || now - last < (shown_after < BUSY_EVERY_MS ? shown_after : BUSY_EVERY_MS))
         return;
     last = now;
     static double logged_t0;
-    if (logged_t0 != phase_t0 && after_ms >= 1000) host_log("[busy] loading screen (frame running for %.0f s%s)", (now - phase_t0) / 1000, from_gl ? ", building a shader" : "");
-    logged_t0 = phase_t0;
-    static const char *dots[] = {"Loading   ", "Loading.  ", "Loading.. ", "Loading..."};
+    if (logged_t0 != phase_t0 && now - phase_t0 >= after_ms && after_ms >= 1000)
+        host_log("[busy] loading screen (frame running for %.0f s%s)", (now - phase_t0) / 1000, from_gl ? ", building a shader" : ""), logged_t0 = phase_t0;
     int pre_total, pre_left = gl_precompile_left(&pre_total);
-    char text[80];
-    if (pre_left) snprintf(text, sizeof text, "%s\n\nPreparing shaders %d/%d", dots[tick % 4], pre_total - pre_left, pre_total);
-    else snprintf(text, sizeof text, "%s", dots[tick % 4]);
-    tick++;
+    char text[200];
+    busy_text(text, sizeof text);
+    busy_tick++;
     overlay_busy_draw(text);
     plat_swap();
     gl_restore_state();
@@ -930,6 +959,8 @@ static void save_screenshot(const char *path) {
 //   gamefix=0                       the game's code exactly as it is, without gamefix.c's rewrites
 //   fps30=1                         30 fps lock: a frame every other vblank (also on the start screen,
 //                                   and L + R + SQUARE in game)
+//   starthold=0                     Vita: START as it is pressed, and no "submit" on holding it
+//                                   (platform_vita.c)
 // Debug builds only (dev, profiling and desktop builds; PKR_DEBUG in CMakeLists.txt):
 //   url=http://192.168.1.10:8000/   load the game from another server (testing)
 //   frames=600                      quit after N frames
@@ -1116,6 +1147,8 @@ static void load_config_file(void) {
 #endif
         } else if (!strcmp(k, "fps30")) {
             g_cfg.fps30 = atoi(v) != 0;
+        } else if (!strcmp(k, "starthold")) {
+            g_cfg.no_start_hold = atoi(v) == 0;
         } else if (!strcmp(k, "fatal_wait")) {
             g_cfg.fatal_wait = atoi(v);
         } else if (!strcmp(k, "osk")) {
@@ -1155,7 +1188,7 @@ static void usage(void) {
             "usage: pokerogue-rt [--url URL] [--js DIR] [--data DIR] [--control FILE] [--frames N] [--size WxH]\n");
 }
 
-bool g_relaunch;
+bool g_relaunch, g_relaunch_to_start;
 
 // location.reload: the game asks for it after importing save data. The app restarts and goes
 // straight back to the same game (online or offline) instead of the start screen.
@@ -1163,12 +1196,12 @@ static void relaunch(JSContext *ctx, int argc, char **argv) {
     host_call_rt(ctx, "flushStorage", 0, NULL);
     char path[600];
     snprintf(path, sizeof path, "%s/relaunch.txt", g_cfg.data_dir);
-    FILE *f = fopen(path, "w");
+    FILE *f = g_relaunch_to_start ? NULL : fopen(path, "w");
     if (f) {
         fputs(g_cfg.local_dir ? "offline" : "online", f);
         fclose(f);
     }
-    host_log("[app] restarting (the game asked to reload the page)");
+    host_log(g_relaunch_to_start ? "[app] restarting to the start screen" : "[app] restarting (the game asked to reload the page)");
     host_log_flush();
     plat_relaunch(argc, argv);
     host_log("[app] restart failed; carrying on");
@@ -1247,7 +1280,14 @@ int main(int argc, char **argv) {
 #endif
         int choice = launcher_run(have_offline, offline_version, bench_ok, launcher_poll);
         if (choice < 0) return 0;
-        if (choice == 0) break;
+        if (choice == 0) {
+            if (net_connected()) break;
+            // Not at all on the network: said here, and back to the start screen to try again (or
+            // to the offline game), instead of the game's code failing to load a while later.
+            host_log("[start] play online chosen without a network connection");
+            ui_message_wait("No Wi-Fi connection\n\nConnect the console to Wi-Fi\n(Settings > Network), then choose\n\"Play online\" again.");
+            continue;
+        }
 #ifdef PKR_DEBUG
         if (choice == 4) {
             bench_mode();
@@ -1405,7 +1445,7 @@ int main(int argc, char **argv) {
 
         set_phase("drawing");
         double t_draw = host_now_ms();
-        if (!overlay_draw()) draw_over_game(ctx, js_ms);
+        if (!overlay_draw()) draw_over_game(ctx, js_ms), boot_cover_draw();
         if (pending_shot[0]) {
             save_screenshot(pending_shot);
             pending_shot[0] = 0;

@@ -277,14 +277,43 @@ int plat_gamepads(plat_gamepad *out, int max) {
     };
     // With L + R held the combos' buttons are the runtime's: START (send the log) reached the game too
     // until 1.0.9 and opened its menu.
-    if ((b & HUD_COMBO) == HUD_COMBO) b &= ~(SCE_CTRL_SELECT | SCE_CTRL_SQUARE | SCE_CTRL_START | SCE_CTRL_TRIANGLE);
+    bool lr = (b & HUD_COMBO) == HUD_COMBO;
+    // The game's speed buttons are L3 and R3, which the Vita doesn't have: UP and DOWN while holding
+    // L + R. (L and R alone do nothing in a battle; the D-pad press doesn't reach the game.)
+    bool speed_up = lr && (b & SCE_CTRL_UP), slow_down = lr && (b & SCE_CTRL_DOWN);
+    if (lr) b &= ~(SCE_CTRL_SELECT | SCE_CTRL_SQUARE | SCE_CTRL_START | SCE_CTRL_TRIANGLE | SCE_CTRL_UP | SCE_CTRL_DOWN);
     for (int i = 0; i < 17; i++) p->buttons[i] = (b & map[i]) ? 1.0f : 0.0f;
+    if (speed_up) p->buttons[10] = 1.0f; // (or the real L3 / R3 of a controller on a PS TV)
+    if (slow_down) p->buttons[11] = 1.0f;
+    // The game's "submit" (button 17, the DualShock touchpad click: start the run in starter select,
+    // send a form) has no button either: START held for 0.45 s. So that holding it doesn't open the
+    // menu first, a short press reaches the game when START is released. Both are sent as a press
+    // that ends once the game has read it (one reading by js_host.c's gamepads(), or 8 readings
+    // where no game runs: start screen, dialogs). Not for a fixed time: with a press of 120 ms and
+    // at least 8 readings the menu opened and closed again on the console (2026-12-19; probably
+    // the game's repeat of a held button, with the press stretched over slow frames). starthold=0: off.
+    // Called more than once a frame with the same reading: the edges below are only seen once.
+    if (!g_cfg.no_start_hold) {
+        static bool was_down, held;
+        static double down_at;
+        static int tap_reads, submit_reads; // readings left of a press being sent
+        bool down = b & SCE_CTRL_START;
+        double now = host_now_ms();
+        if (down && !was_down) down_at = now, held = false, tap_reads = 0;
+        if (down && !held && now - down_at >= 450) held = true, submit_reads = 8;
+        if (!down && was_down && !held) tap_reads = 8;
+        was_down = down;
+        p->buttons[9] = tap_reads > 0 ? 1.0f : 0.0f;
+        p->buttons[17] = submit_reads > 0 ? 1.0f : 0.0f;
+        if (tap_reads > 0) tap_reads = g_pad_read_by_game ? 0 : tap_reads - 1;
+        if (submit_reads > 0) submit_reads = g_pad_read_by_game ? 0 : submit_reads - 1;
+    }
+    g_pad_read_by_game = false;
     // L2 and R2 (the game: cycle gender / ability in starter select): a touch on the upper half of
     // the rear touchpad, left or right side. The lower half, where fingers rest while holding the
     // console, does nothing. Off while one of the game's text fields is on screen: until 0.20 the
     // rear touchpad was the submit button, and resting fingers sent the login form over and over.
-    // (The game's submit button, the DualShock touchpad click, stays unmapped: tap the button on
-    // screen, or select it and press cross.)
+    // (The game's submit button is START held, above.)
     if (!text_field_shown()) {
         SceTouchData back;
         if (sceTouchPeek(SCE_TOUCH_PORT_BACK, &back, 1) >= 0)

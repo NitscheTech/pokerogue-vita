@@ -29,6 +29,9 @@ typedef struct {
                              // button press (default 120; 0: not shown, as in the Vita3K boot check)
     bool fps30;              // config.txt fps30=1: a frame every other vblank (30 fps), steadier than
                              // 30-45 (start screen toggle; L + R + SQUARE in game)
+    bool no_start_hold;      // config.txt starthold=0: START reaches the game as it is pressed. Default: a
+                             // short press is START when released, held 0.45 s it is the game's "submit"
+                             // (the DualShock touchpad click, which the Vita has no button for)
     bool hud;                // debug line over the game (config.txt hud=1; SELECT while holding L+R)
     bool sample;             // profiler sampling without the debug line (control channel "profile",
                              // config.txt sample=1; on from the start in profiling builds)
@@ -137,6 +140,7 @@ void plat_set_frame_interval(int vblanks); // 1: every vblank (60 Hz), 2: every 
 void plat_gpu_stats(double *avg_ms, double *max_ms, int *samples); // debug builds: sampled GPU time per frame
 void plat_drawable_size(int *w, int *h);
 int plat_gamepads(plat_gamepad *pads, int max);
+extern bool g_pad_read_by_game; // set by js_host.c for its call: this reading goes to the game (platform_vita.c)
 // Inject a synthetic key press/release (control channel).
 void plat_inject_key(const char *key, bool down);
 // Inject a synthetic pointer event at window coordinates (control channel).
@@ -167,10 +171,13 @@ void url_resolve(const char *base, const char *url, char *out, size_t n);
 // ---------------------------------------------------------------- networking (net.c)
 
 void net_init(void);
+bool net_connected(void); // Vita: Wi-Fi joined and an address given; elsewhere true
 void net_shutdown(void);
 void host_js_set_interrupt(JSInterruptHandler *cb);
 // Compiled-code cache (js_host.c), used by precompile.c
-char *gamefix_source(const char *url, const char *src, size_t len, size_t *out_len); // gamefix.c
+char *gamefix_source(const char *url, const char *bc_path, const char *src, size_t len, size_t *out_len); // gamefix.c
+void gamefix_loaded(const char *url, const char *bc_path);
+char *gamefix_missed(void);
 bool module_chunk_url(const char *url);                           // "/assets/name-HASH.js": compiled code is keyed by URL
 void module_bytecode_path(const char *url, char *out, size_t n);  // the cache file of such a chunk
 int bytecode_write_flags(const char *src, size_t len);           // JS_WriteObject flags for a chunk
@@ -241,6 +248,7 @@ bool overlay_draw(void);
 void overlay_disable(void);
 bool overlay_active(void);
 void overlay_hud_draw(const char *text); // debug line over the game (top-right)
+void host_boot_cover(const char *text); // main.c: loading screen kept up while the game starts (NULL: off)
 void overlay_busy_draw(const char *text); // full-screen message during a long frame (caller swaps)
 void overlay_notice_draw(const char *text); // short line over the game (bottom-left)
 void overlay_blit_text(uint8_t *px, int W, int H, int x, int y, const char *text, int scale, const uint8_t rgba[4]);
@@ -285,6 +293,7 @@ int dialog_choice_poll(void); // the option chosen (reported once), else -1
 // Restarts the app (location.reload), straight back into the online or offline game.
 void plat_relaunch(int argc, char **argv);
 extern bool g_relaunch;
+extern bool g_relaunch_to_start; // without relaunch.txt: the start screen comes up
 const char *host_version_string(void);  // "PokeRogue Vita 0.18 (abc1234)"
 
 // Bytes held by decoded-image objects: compressed files kept, and decoded pixels currently alive.

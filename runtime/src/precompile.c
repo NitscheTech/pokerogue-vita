@@ -109,7 +109,9 @@ static void compile_one(const char *url) {
     JS_SetModuleLoaderFunc(rt, NULL, stub_loader, NULL);
     JSContext *ctx = JS_NewContext(rt);
     size_t flen = 0;
-    char *fixed = gamefix_source(url, src, len, &flen);
+    char path[700];
+    module_bytecode_path(url, path, sizeof path);
+    char *fixed = gamefix_source(url, path, src, len, &flen);
     if (fixed) free(src), src = fixed, len = flen;
     JSValue fn = JS_Eval(ctx, src, len, url, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
     int flags = bytecode_write_flags(src, len);
@@ -124,8 +126,6 @@ static void compile_one(const char *url) {
         JS_FreeValue(ctx, exc);
     }
     JS_FreeValue(ctx, fn);
-    char path[700];
-    module_bytecode_path(url, path, sizeof path);
     char *copy = bc ? malloc(blen) : NULL;
     if (copy) {
         memcpy(copy, bc, blen);

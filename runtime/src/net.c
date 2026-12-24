@@ -226,6 +226,19 @@ static void find_proxy(void) {
     }
 }
 
+// Whether the console has a network connection (Wi-Fi joined and an address given). Without one a
+// request doesn't fail at once on the Vita: name lookups wait for their timeouts, with the screen
+// as it was. Elsewhere: true (the request's own error tells).
+bool net_connected(void) {
+#ifdef __vita__
+    int state = 0;
+    if (sceNetCtlInetGetState(&state) < 0) return true; // can't tell: let the request try
+    return state == SCE_NETCTL_STATE_CONNECTED;
+#else
+    return true;
+#endif
+}
+
 void net_init(void) {
 #ifdef __vita__
     sceSysmoduleLoadModule(SCE_SYSMODULE_NET);

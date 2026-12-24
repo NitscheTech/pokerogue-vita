@@ -108,7 +108,7 @@ Performance:
      the *Attr keys (BigInt); on the desktop the plain parse is a quarter of the time (3.0 of 11.6
      ms). A native walk that calls the game's reviver only for those keys (a gamefix rule on its
      exact text) should save ~0.6 s per load. (The BigInt replacer of the saves' JSON.stringify
-     costs only ~10%: not worth it.)
+     was thought to cost only ~10%; log338 showed over half of a save's pause. Done in 1.4.1.)
   2. Back to the title and into the run again (each "retry battle", Continue): one 5-6.4 s frame
      rebuilding the screens, then 1.1 and 2 s frames; ~80 s over 8 resets in log203. Its profile is
      cut off (the slow-frame sampler keeps 1024 samples: 5.3 s "stack not stored"), so first a longer
@@ -166,7 +166,8 @@ From the pokerogue-nx fork (Switch/Android, merged our 1.0.6; reviewed 2026-11-0
 - Done in 1.0.16 (confirmed in log220): with the console's clock more than 30 s off, Date.now() had a
   fraction (net.c's offset), and PokeRogue's save API rejected the save; the offset is now whole ms.
 - Login and register screens without D-pad navigation (login still needs a tap or SELECT-and-cross
-  after the password); the fork's runtime/js/modal-controls.js adds focus navigation. Not ported yet.
+  after the password); the fork's runtime/js/modal-controls.js adds focus navigation. (fork 1.3.3:
+  js/modal_nav.js, untested on the console.)
 
 Memory over long sessions (log256: 217 of 256 MB in use after 1 h 42 min):
 - Done in 1.1.5 (2026-11-18): unused parsed move animations dropped at new biomes (a gamefix rule
@@ -180,7 +181,8 @@ Memory over long sessions (log256: 217 of 256 MB in use after 1 h 42 min):
 Features and checks:
 - Untested on the console: save import/export and the restart after an import (0.41), QR links (0.40).
 - Login uses the built-in keyboard; Discord/Google sign-in can't work (a QR code explains it).
-- Most game settings are untested; the game's "submit" button (touchpad click) is unmapped.
+- Most game settings are untested. (fork 1.3.3: the game's "submit" is START held, speed up / slow down
+  are L + R + UP / DOWN; untested on the console.)
 - Video elements show a stand-in frame (no video decoding).
 
 ## Requirements on the Vita

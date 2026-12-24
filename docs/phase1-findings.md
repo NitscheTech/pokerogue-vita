@@ -2606,3 +2606,442 @@ The other three fixes for log322's black first battle frame:
   4e133e22). Desktop bot, 5 minutes: 0 leftover textures (was 9), 4 made and 4 deleted.
   tests/phaser4 (27 checks): a new DynamicTexture leaves 2 textures with Phaser's code, 1 with the
   fix, none after removal, and draws the same pixels.
+
+### The game moved to Phaser 4.3.0: fast paths ported (log329-332, runtime 1.2.6, 2026-12-19)
+- log329-332 (1.2.5): the game updated on 2026-12-19 to Phaser 4.3.0, with a new bundler (new
+  chunk names: common-C01eqWzQ, battle-scene-CezrKA0-, loading-scene-w--WK1vP). Phaser functions
+  changed under 11 of the 14 fastpath4 groups, so they left Phaser's own code in place (only tweens and
+  emit stayed). Gamefix rules not applied: six old Phaser 3 pipeline rules (see below) plus the
+  item list and music rules. JS per battle frame went from ~28 ms to 90-100 ms (~10 fps).
+- Phaser 4.3.0 from npm has the same changed functions and shapes as the game's bundle, except
+  Camera.preRender (c01bd2a6 in npm, 47513e86 in the game; both accepted). tests/ now fetch 4.3.0.
+- Ported (tests/phaser4 compares the GL calls with each group on and off, 27 checks;
+  probe_verify_gl4 identical, 189 calls):
+  - uniforms: 4.3's _processUniformRequest stores each value in the typed array first and compares
+    the stored value with the previous one, so a float that loses precision when stored no longer
+    counts as changed. bind clears the requests by starting the Map again with an empty object.
+    Both are now done in C the same way.
+  - sprites: SubmitterQuad.run calls a new batchQuad, which writes the same vertices as batch, so
+    the native path is unchanged. Containers: a child with no blend mode of its own (a nested
+    container) now goes back to the container's base context. Bitmap texts: characters are
+    rounded with willRoundVertices, and they get the text's secondary tint.
+  - draws (texture units reuse a state object; the same GL calls), updates, covers, setup and
+    inputList (queueForInsertion first takes the object out of the pending removals): new shapes,
+    and the new code mirrored where it changed.
+  - Retired on 4.3, because Phaser now does the same work itself (they still install on 4.2.1):
+    - batches: BatchHandlerQuad keeps the additions for each texture count, and ProgramManager
+      remembers its last configuration;
+    - animListeners: the manager's _animationStates set;
+    - dynTexture: DynamicTexture deletes the source's first texture;
+    - 8d: Container.removeHandler now removes onChildDestroyed.
+- Shaders: 4.3's GetTexture rounds outTexDatum into texId itself, so the "texture pick"
+  rewrite now also matches that form (STANDARD: texture pick (3)/(4) on the live game again).
+- gamefix:
+  - "item list cursor without a rebuild" has a second form for the new code (no result
+    variable). Rules with the same name are alternatives: applying either one is enough.
+  - "music loaded without AudioDecoder" was removed: the game's loadBgm now queues the file
+    and starts the loader itself. Its js/audio.js helper and smoke check were removed with it.
+  - The six FieldSpritePipeline/sprite-pipeline rules are for the Phaser 3 game (the offline
+    game). The Phaser 4 game's SpriteSubmitter keeps its palettes itself (a WeakMap per palette,
+    a Map per variant). They now use markers that only the Phaser 3 code has, and a rule warns
+    only when its own marker is in the chunk, so the Phaser 4 game no longer gets warnings about
+    them.
+- Live game, desktop (2026-12-19), at the title: "[fastpath4] ready: uniforms, sprites, draws,
+  tweens, covers, emit, inputList | trimmed quads", plus updates, setup and texts installed for
+  good, and no gamefix warnings. Battle timing wasn't measured on desktop, since the live game
+  needs an account: the console's next log will show it.
+
+### 1.2.6 on the console: battles back to ~29 ms of JS (log335, runtime 1.2.6, 2026-12-19)
+- Waves 99-101 (island, end, construction site), 6 minutes. In battle the median p50 was 29.3 ms of JS
+  per frame, at 25-40 fps. log332 (1.2.5, the same game build) had 90-100 ms, at ~9 fps. Draw calls
+  were 15-23 per frame, and GPU time 11-17 ms per frame.
+- fastpath4: every group installed. gamefix: all live-game rules applied. The only rules not
+  applied are the five Phaser 3 pipeline rules, which are for the offline game.
+- Long frames came only at start-up. This was the first start after the update:
+  - the module graph compiled in 34.7 s;
+  - the game's sprite shader (program 2) and its variants were built at the title: a 5.8 s
+    frame, with one 1.35 s variant. This is the 1.2.3 "programs made ahead" step, which runs again
+    because Phaser 4.3's shader sources changed;
+  - setting up Continue took 9.6 s (species data registry, under the loading screen).
+  - After the first battle frame no frame went over 1 s.
+- Memory: heap 141-147 MB; GPU textures 80 MB after loading, then 53-57 MB; 3 collections, at most
+  1.4 s.
+
+### 1.3 over 11 minutes: steady, one shader build in battle (log338, runtime 1.3, 2026-12-19)
+- Waves 101-109, 11 minutes. In battle the median p50 was 28.6 ms of JS per frame (log335: 29.3).
+  The previous run (log336) ended cleanly.
+- Memory: heap 121 -> 139 MB over the session; JS left by a collection stayed at 59 MB from wave 101
+  on; GPU textures 42-64 MB (peak 94 MB while loading). 3 collections, at most 1.4 s.
+- One 3.7 s frame in battle (wave 102, under the loading screen). The sampler put 3419 ms in
+  `DeepCopy` under `ProgramManager.getCurrentProgramSuite`, called from Phaser 4.3's new
+  `BatchHandlerShape.run`. That is a misreading: a sample is given the time since the previous
+  sample, and samples are only taken at the interpreter's interrupt checks, so the time was spent in
+  the native GL calls just before (`getShaderProgram` -> compiling and linking a new shader), and
+  `DeepCopy(config)` was the first JS after them. The configs it copies are a few small objects.
+  No collection ran in that frame (its `[perf]` line has no "GC in").
+  The shape shader with `FEATURE_GRADIENT` is new in Phaser 4.3, so it wasn't in vitaGL's shader
+  cache yet. bootstrap.js's `programsAhead` only builds the game's own nodes' programs (sprite and
+  field sprite), not Phaser's, and only in their current configuration. Expected to be a one-time
+  stall: the next run should take it from the cache.
+- Other long frames: start-up (Continue setup 9.5 s, module loading) and the 2.8 s battle setup
+  at wave 109 (`StatsContainer` polygons and the save's JSON), both seen before.
+
+### Phaser's shader programs made ahead too (runtime 1.3.1, Phaser 4.3.0, 2026-12-19)
+- After log338's 3.4 s stall (the gradient shape shader built at its first draw in battle), every
+  program Phaser builds is remembered in `<data>/shader-programs.json`: its render node, the shader
+  additions switched on (by name, with their source) and the features. From the next start they
+  are built from the first frame on, one per frame, so a draw finds them built
+  (js/bootstrap.js `programsLearned`). An addition the node still has is taken from the node, so a
+  Phaser or game update that changes a shader builds the new source. The gradient shape's program
+  (`SHAPE__ShapeGradient`) is made at every start, so it's built ahead even before it's remembered.
+  `precompile=0` turns this off with the rest.
+- Each program still built at a draw logs `[phaser] shader program <key> built at its first draw
+  (N ms)`, so a log shows what is still built during play.
+- tests/phaser4: on the second start, 5 remembered programs were made ahead (23 ms on desktop), and
+  the first gradient shape built no program at its draw.
+- Vita3K (build 4478) crashes (a trap in the emulator) building the gradient shape shader, which the
+  console builds and draws (log338). Shown on CI: with the program made at start, the phaser4 page
+  stopped after its first frame; without it, at the page's own gradient draw. The Vita3K page
+  runner now sets `emulator=1` in config.txt, which skips that program at start, and the page then
+  draws no gradient.
+
+### 1.3.1 crashed at start: vitaGL's shader cache and a shader that doesn't compile (log of 2026-12-19, runtime 1.3.2)
+- 1.3.1 crashed on the console during loading, at its first start (a data abort; the log ends at
+  "[arena] loading"). The dump (vita-parse-core with the dev build of 6cfcedf): the main thread in
+  vitaGL's `serialize_shader`, copying a NULL program (`memcpy(buf, s->prog, s->size)`, R1 = 0),
+  called from `compile_shader`'s shader cache write. The gradient shape program that 1.3.1 made at
+  every start (`SHAPE__ShapeGradient`) doesn't compile with the console's shader compiler, and
+  vitaGL then wrote the missing program to its cache. So Vita3K was right: it runs the same
+  compiler and the same vitaGL, and stopped the same way. The 1.3.1 entries above are wrong to call
+  it Vita3K's problem. The game never draws a gradient (log338's 3.4 s shape program was another
+  one), so nothing had built that shader before.
+- Before crashing, vitaGL had created and truncated the shader's cache file, so the console keeps an
+  empty file there. Read back, an empty file would be taken as a program.
+- Fixes:
+  - patches/vitagl-0004: no cache write for a shader that didn't compile, and a cache file too
+    short to hold a program (under 64 bytes) is ignored, so the shader is compiled again. The link
+    then fails as patch 0001 makes it (the runtime logs the compiler's messages).
+  - js/bootstrap.js no longer makes the gradient program at start: only programs the game has
+    built are remembered. A program that fails to build throws in Phaser and is never remembered.
+  - The `emulator=1` key from 1.3.1 is gone.
+- tests/smoke: "a shader that doesn't compile fails its link (twice)". It runs in Vita3K too, with
+  the console's compiler and the patched vitaGL. tests/phaser4: remembered programs made ahead on
+  the second start (4 programs, 23 ms on desktop).
+
+### 1.3.2 on the console: starts again, programs remembered (log343, runtime 1.3.2, 2026-12-19)
+- The start after 1.3.1's crash (log341, which ended at "[arena] loading" like the dumped one) ran
+  1.3.2 from the updater. Waves 109-112 (power plant, factory), 6 minutes, back to the title; no
+  crash or failed shader link.
+- In battle the median p50 was 26.9 ms of JS per frame (log338: 28.6). Memory as in log338: heap
+  121-133 MB, JS left by a collection 59 MB, GPU textures 53-64 MB; 3 collections, at most 1.4 s.
+- This first start had no remembered programs: 11 Phaser programs were built at their first draw
+  and saved (shader-programs.json, written in 106 ms on the file thread). Two of them came during
+  play: `SHAPE_` in wave 109 (146 ms) and a tile sprite's (79 ms). The rest came while loading.
+  From the next start they are made ahead.
+- Long frames only at start-up (module set-up 5-6 s with two watchdog notes, Continue setup) and the
+  2.65 s return to the title, as before.
+
+### Shorter pauses: saving, the party screen, the shop (runtime 1.4.1, 2026-12-21)
+- Where the pauses were in log338 (10 minutes, ~28 s in all): the shop opening 7 x 741 ms, a save
+  9 x 538 ms, the party screen 14 x 285 ms, the enemy's move choice 6 x 444 ms.
+- Measured on the desktop with the live game (1.12.3.2, chunks battle-scene-BGSwRGDZ,
+  loading-scene-D6UBu9pS), fixtures/run-wave163.json and a data folder debug.js that answers the
+  account API locally (nothing is sent to the server). Vita numbers need a log.
+- Save: system and session data were each written with JSON.stringify twice (local copy, upload), the
+  system data with a replacer called for 23,193 members to change 2,168 BigInts. Now written natively
+  (src/js_host.c saveJSON) and the upload made from the same two texts: the texts 15.1 -> 3.2 ms, all
+  of saveAll up to the upload 17.5 -> 5.6 ms. Uploads byte for byte the same.
+- Party screen: 33 texts and ~70 other objects per opening. A slot whose Pokemon shows the same as at
+  the last opening is now kept (js/core.js __pkrPartySlot): an opening with nothing changed 8.7 ->
+  0.4 ms, closing 1.1 -> 0.4 ms. A changed one is made again; a full rebuild takes 6.6 ms (next two
+  points). Kept slots are off the update list: nothing runs for them while the screen is closed.
+- Each slot made a text only to measure the name; it is now the one shown (27 texts).
+- Every new text (menus, shop, party): TextStyle.setStyle went through all ~26 settings (16% of a
+  party opening); now the defaults in one go and only the settings the config has. A canvas's context
+  state is no longer copied on each resize, and its font is set when text is measured or drawn.
+- Shop: each TM entry of the item pool asked all six Pokemon for their TM lists again (43% of that
+  work): now once per opening, 10.1 -> 7.9 ms for the item choice. Same offers in 15 openings.
+- gamefix rules can now carry a guard: a hash of code the rule relies on without rewriting it (minified
+  names ignored). The kept slots need PartySlot and addPokemonIcon unchanged; else the slots are made
+  each time as before and the log says so with the new hash.
+- Not changed: the enemy's move choice (the game's own calculation) and the rest of the shop.
+- Tests: smoke (saves, TM lists), phaser4 (slots kept against new ones over 32 openings), both ways.
+- Switches: __rt.fastSaveJSON, keepPartySlots, keepShopTms = false.
+
+### Batch flushes in C, and the shader check stopped when idle (runtime 1.4.2, 2026-12-22)
+- What else could move to other cores was looked at first: little. A thread for GL calls would save
+  ~0.3 ms of a ~29 ms frame (log338's "in GL draw calls"); the JS heap belongs to one thread. Left as
+  candidates: textures decoded again after an eviction (~100 in 10 minutes, the 14 slowest 30-90 ms)
+  and a save's encryption (~1 of 9 ms on the desktop). QuickJS with -O3 or profile-guided: no gain
+  (desktop, GCC 13).
+- Phaser 4.3's BatchHandlerQuad.run and what it calls (batch entries, texture count, program lookup,
+  uniforms, vertex upload) now run in C: js/fastpath4.js 15 "flushes", src/fastpath4.c "batch
+  flushes". The programs of the last 8 configurations are kept (Phaser keeps one and builds a key
+  string for any other: 4-6 times a frame in the test scene).
+- Desktop, live game 1.12.3.2, battle command menu, drawElements and bufferData switched off,
+  alternating frames (~690 each): a flush 75-78 -> 59-63 us, a frame's render 1.89 -> 1.78 ms (-6%).
+  **The 29% of the profile was not 29% of the time**: samples count JS operations unless sample_ms
+  is set, and this code is many small loops. At the Vita's usual ~15x that is ~2 ms a frame; a log will tell.
+- Tried and left out: comparing the uniforms straight from the program manager, without the program's
+  request list between (~1-2 us per flush, for state shared between two functions).
+- js/bootstrap.js looked through the render nodes before every frame for the first 10 minutes to make
+  shader programs ahead (1.8% of the samples in log338). It now stops when nothing is left to make and
+  starts again when the game adds a node.
+- QuickJS patch 0007: a string compared with itself is equal at once (Phaser compares its shader
+  sources, kilobytes, with themselves at each lookup).
+- Checked: GL calls identical with the group on and off (live battle, frozen: 14 of 14 frame pairs,
+  135 calls; test scene, now with a smooth pixel art texture: 202 calls); a battle turn played; no
+  growth in objects, strings or bytes over 300 frames or 5,000 direct calls. Tests: phaser4 (native
+  flushes, program lookups against Phaser's, the check's stop and start).
+- Off: localStorage PKR_FP4_flushes=0.
+
+### A warning when a game update doesn't fit (runtime 1.4.3, 2026-12-24)
+- The owner's request. Each speed-up already checked the code it replaces and stepped aside when it
+  changed, but only the log said so, and not always: gamefix's warnings were only in the log of the
+  start that compiled the code; a rule whose marker was gone, a file that was renamed, a Phaser class
+  that was gone (its group was never tried) and Phaser not found at all said nothing.
+- js/compat.js collects them. Once per start, 2 s after the title or login screen is up, `[compat]`
+  lines list all of them (or "everything applies"), and a message names those not told before; told
+  ones are in compat.json, forgotten when the app is updated. Found later, during play: only logged,
+  told at the next start. No work in play: the check's frame hook removes itself.
+- gamefix writes a chunk's missed rules beside its compiled code (.miss), read when that is loaded.
+  The six rules for the Phaser 3 game are marked `old`: their missing markers are not reported.
+- An error inside js/fastpath4.js or js/lazy_ui.js (a Phaser without a class they use) no longer
+  stops the game from loading.
+- Checked: live game 1.12.3.3 (Phaser 4.3.0), compiled anew: everything applies. With a fingerprint,
+  a group, a menu's name and a rule made not to fit: all four listed and told, the game played on to a
+  battle; second start: listed, no message. Tests: smoke (both starts), phaser4 (nothing reported).
+
+### Windows by D-pad, the speed buttons and submit (fork 1.3.3, 2026-12-19; written on 1.2.5 as "1.2.6", not upstream's 1.2.6)
+Not yet run on the console. Written without a build environment; first built 2026-12-19 (Vita and
+desktop, no compile errors). tests/smoke has a check of js/modal_nav.js against stand-ins with the
+handler's members (all 52 checks pass on the desktop); against the real game's windows it is untested.
+- js/modal_nav.js: a D-pad cursor for the game's modal windows with buttons (login or register,
+  login, registration, change password, rename, notices), after pokerogue-nx's
+  runtime/js/modal-controls.js. UP/DOWN/LEFT/RIGHT move over the visible fields and buttons (tinted),
+  CROSS focuses the field (the keyboard opens) or runs the button's own pointerdown handler, CIRCLE
+  is the window's cancel action. When the keyboard closes the cursor follows (js/input.js calls
+  rt.onFormTextDone): next field, or the first button after the last one. The game's objects are
+  found by ModalUiHandler's and FormModalUiHandler's members (buttonBgs, modalContainer, inputs,
+  inputContainers); without them nothing is wrapped, and an error hands the button to the game.
+- platform_vita.c: the game's DualShock layout has speed up / slow down on L3 / R3 and submit on
+  the touchpad click (button 17), none of which the Vita has. UP / DOWN while holding L + R are L3 /
+  R3 (the D-pad press is kept from the game; L and R alone do nothing in a battle). START held for
+  0.45 s is submit; so that the menu doesn't open first, a short press now reaches the game when
+  START is released. (First as a press of 120 ms and at least 8 readings: on the console the menu
+  opened and closed again at once, 2026-12-19, cause not measured, probably the game repeating a
+  held button over slow frames. Now the press, and submit's, ends with the first reading that goes
+  to the game, or after 8 readings where no game runs.) `starthold=0` in config.txt gives START as before. A controller's real
+  L3 / R3 (PS TV) still work. L + R +
+  CROSS was not used for submit: in starter select L and R cycle form and shiny on the way.
+- Dev builds made by a fork's CI read the fork's dev-build release (PKR_REPO from
+  GITHUB_REPOSITORY; devtools.c), so a fork updates itself without `devbuilds=` on the console.
+To check on the console: the tint is visible on fields and buttons (NineSlice.setTint on Phaser 4);
+START's short press in the start screen, the keyboard and the game's menu; the hold in starter
+select; L + R + UP/DOWN changing the game speed.
+
+### No network at the start (fork 1.3.3, 2026-12-19; written on 1.2.5 as "1.2.6", not upstream's 1.2.6)
+First start of the 1.2.6 dev build on the fork owner's console (PCH-1004), Wi-Fi not connected:
+"only a black screen" (no log yet, so where it stood is not known; how long it was left is not
+known either). Not reproduced: the desktop runtime without a network showed "PokeRogue could not
+start ... Check that Wi-Fi is connected, then restart the app" after three failed name lookups, and
+Vita3K has a network. What a console without a connection does differently is unmeasured; a guess
+is that name lookups wait for long timeouts there (libcurl is built without the threaded resolver,
+so CURLOPT_TIMEOUT doesn't end them), first in the dev build's look for a test build.
+Changed, so that no request is started without a connection:
+- net_connected() (Vita: sceNetCtlInetGetState is CONNECTED; elsewhere true). The dev build's look
+  for a test build is skipped without it; "Play online" on the start screen says "No Wi-Fi
+  connection" and returns to the start screen.
+- js/bootstrap.js: when the game's page can't be fetched, a choice ("Try again" / "Back to the start
+  screen") instead of a message that could only be left with START + SELECT. Both restart the app
+  (N.relaunch(toStart)). Desktop without a network: the choice shows, "Try again" restarts and
+  fails again as it should.
+To check on the console: start without Wi-Fi (start screen at once; the message on "Play online"),
+and with Wi-Fi. If the screen is black again: `ux0:data/pokerogue/log.txt` says where.
+
+### The fork's first log from a console: the game's Phaser 4.3.0 without the port (fork build ffda02f on 1.2.5, 2026-12-19)
+The fork owner's PCH-1004, 744 s online to wave 63, no crash. Median 10.6 fps over 84 [perf] lines.
+The build was the fork's patch on 1.2.5 (dbcab6f), and pokerogue.net had moved to Phaser 4.3.0:
+every fastpath4 group but tweens and emit reported "Phaser's code changed", and 8 gamefix rules
+were not applied (sprite colours, arena uniforms and tints, arena sprites drawn together, music
+without AudioDecoder, the item list cursor). So the game ran on Phaser's own code. Upstream ported
+the fast paths the same day (its 1.2.6, then 1.3 to 1.3.2); the fork merged 1.3.2 (fork 1.3.3).
+Not measured yet on that console with the port.
+
+### Fork 1.3.3 on the owner's console: fast paths back, waits at trainer waves unexplained (2026-12-19, build 44b0e09)
+PCH-1004, 976 s, online, waves 63-69 (trainers at 64 and 66), first start of this build.
+- fastpath4: every group installed or not needed; no gamefix warning. In play (from wave 63, 91
+  [perf] lines): median 43.5 fps (quarter below 37.1, lowest 17.8), median p50 of JS 20.3 ms per
+  frame. The 1.2.5-based build an hour earlier, on the same game build: median 10.6 fps.
+- First start only: module graph and start-up frames of 21.9 s, 6.1 s and 9.4 s; a 30.8 s frame at
+  the title while Phaser's and the game's shader programs were built at their first draw ("made
+  ahead from the next start"); 35 shader variants precompiled in 67.3 s in the background.
+- Long frames in play: 1.5 s at the start of trainer wave 66 (genPartyMember ->
+  generateMoveset in the sample), 1.1 s at wave 68 (a mystery encounter's trade options), the
+  save's JSON.stringify ~0.5 s at wave ends, the reward shop's option texts ~0.5 s, a 1.4 s
+  collection after a save, and 4.4 s (1.8 s of it a collection, under the loading screen) going
+  back to the title. No frame over 1.5 s between waves 63 and 69.
+- The owner reports the beaten trainer staying on screen for about 10 s after the reward shop
+  before the next wave comes. The log has no frame over 1.5 s there and frame rates of 36-47 fps
+  around the wave 64 -> 65 change, so the game is waiting, not computing; one request was pending
+  at t=505.9 s, and the victory and biome music (1.4 and 2.0 MB) came from the disk cache in 449
+  and 717 ms. What it waits for can't be told from this log: no line marks the game's phases.
+- Memory: heap in use 132 -> 182 MB over 10 minutes with JS left by collections flat at 60 MB;
+  GPU textures 55-64 MB.
+- Added for the next log (js/bootstrap.js, with a log only): a `[phase]` line for each of the game's
+  phases that lasted a second or more, with its frames and the phase after it. Read-only.
+  tests/smoke logs one from a stand-in. Not yet run against the real game.
+
+### A trainer's party builds its battle info boxes on use (fork 1.3.4, 2026-12-19; desktop only, not yet measured on a console)
+The owner picked the start of trainer battles out of three candidates (the 1.5 s frame at trainer
+wave 66 in the log above). Offline game 5eeb052 (Phaser 4.3.0) on the desktop runtime, saved run
+`fixtures/run-wave163.json`, wave 164 forced to a trainer of six (`gameMode.isWaveTrainer`):
+- Where the frame goes: `Trainer.genPartyMember` x6 74.5 ms; `addEnemyPokemon` x6 61-71 ms, of it
+  `generateAndPopulateMoveset` 34.8 ms (11 calls) and `initBattleInfo` 32.6 ms. The movesets use the
+  run's random numbers, so they stay as they are; the info boxes of five of the six are not shown
+  until their Pokemon is sent out.
+- Change: two gamefix rules ("a trainer's party builds battle info on use"). `addEnemyPokemon` runs
+  a trainer Pokemon's `init()` under `__pkrEnemyInit` (js/core.js), which leaves the box to its first
+  use, as for hatched Pokemon; `Pokemon.updateInfo` returns at once while the box is not built
+  (`updatePartyForModifiers` updated all six a few frames later, which built them all in the first
+  trial), and the box built at first use is updated at once. Wild Pokemon are untouched.
+  `__rt.lazyTrainerInfo = false` switches it off; GAMEFIX_SALT 27.
+- Measured, two fresh runs each way: `addEnemyPokemon` x6 24.4 and 31.5 ms with the rules, 59.4 and
+  57.7 ms without; boxes built at the trainer's start 0 of 6 instead of 6, one more at each send-out
+  (1 at the first command menu, 2 after the first knock-out).
+- Same result both ways: the enemy party (species, levels, HP, move ids) is identical, and the
+  screenshots at the first command menu and after the switch-in of the second Pokemon are identical
+  pixel for pixel (`compare -metric AE`: 0). tests/smoke checks a stand-in chunk both ways and with
+  the switch off (53/53).
+- Expected on the Vita, not measured: about 30 ms of desktop time is roughly 0.4-0.5 s of the 1.5 s
+  frame (13-18x), with one box (about 5 ms desktop, some 0.08 s) moving to each later send-out.
+  `genPartyMember` and the movesets, the larger part, are unchanged.
+
+### Fork 1.3.3, second start on the owner's console: shaders compiled again, as on the first (logs of 2026-12-21, build 44b0e09)
+PCH-1004, 186 s, online, game build as on 2026-12-19 (index-D7MBQsAC, compiled code loaded from the
+card). The log covers the start to the title screen only; no battle, no `[phase]` lines (1.3.3).
+- 60 fps at the title (JS p50 11.8 ms) only from t=161 s. Before that:
+  - 10.6 s frame at t~35 s: `initializeGame` -> `initSpeciesDataRegistry` (`initGenerationOne`,
+    `initPreEvolutions` in the samples), under the loading screen; watchdog "stuck for 6 s in
+    promise jobs".
+  - 21.2 s frame at t~80 s (first frame with the title's sprites): `PKR_SPRITE_SINGLE` built in
+    5229 ms and `PKR_FIELD_SPRITE_SINGLE...` in 5211 ms "at its first draw", 9 programs "made ahead"
+    in 8462 ms, a 976 ms collection; watchdog "stuck for 5 s in game frame".
+  - 35 shader variants precompiled in 68.7 s (0.3-3.0 s each), 5-7 fps at the title meanwhile.
+- These are the first start's numbers again (2026-12-19: 5140 and 5106 ms, 67.3 s for the 35), where
+  the upstream console loads the same variants from vitaGL's shader cache in 17-35 ms each (log320,
+  log322: 33 in 3.7 s). So on this console `<data>/shader-cache` is not being used: empty, not
+  writable, or its entries don't match. Not known which; the log has no line about the cache.
+  To check: the folder's contents on the card (512 folders, a file per compiled shader).
+- Memory at the title: heap 126 MB, JS 45 MB, GPU textures 63 MB (peak 79), video pool 18.3 of 95 MB free.
+- The second log (14 lines) ends on the start screen after `precompile` was switched 0/1/0/1 there;
+  no game was started. Nothing in it tells a crash from closing the app.
+
+### The shader cache never worked on the fork owner's console: its folders were half made (2026-12-21, fork 1.3.5)
+- Listing of `ux0:data/pokerogue/shader-cache` (2026-12-21, 91 of 118 GB free): `v2/v/00`..`v2/v/ED`
+  (238 folders), `v2/f` empty with no folders, 14 `.gxp` files, all vertex shaders, none of 0 bytes.
+  Every start compiled every fragment shader again (logs of 2026-12-19 and -21, builds 44b0e09 and
+  7c56823: `PKR_SPRITE_SINGLE` 5.1-5.3 s, 35 variants in 67-69 s, 60 fps at the title after ~160 s).
+- Cause: vitaGL makes its 512 folders at the first start and takes `v/00` being there for all of
+  them. The first start here was closed while they were being made (the owner saw a black screen),
+  and from then on the missing ones were never made; a cache file in a missing folder can't be
+  created, and the write fails silently.
+- Fix: patches/vitagl-0005: the folders are complete when the last one made (`f/FF`) is there;
+  otherwise all are made again (existing ones just fail to be made). A console in this state
+  repairs itself at the next start. Not yet run on a console: expected there, a first start as
+  slow as before, then starts with the shaders loaded from the card (upstream: 35 variants in 3.7 s).
+- `scripts/build_vita_vitagl.sh` skipped the build whenever the library was there, so a merge that
+  brought a vitaGL patch kept the old library in a local tree (the fork's local 1.3.3 and 1.3.4
+  builds of 2026-12-19 lacked patch 0004). It now rebuilds when a patch is newer than the library.
+
+### The game's "Gamepad Support" setting locked the console out (2026-12-21, fork 1.3.5)
+- The owner switched Settings > Gamepad > Gamepad Support off; from then no button did anything
+  (`InputsController.gamepadButtonDown` returns early without `gamepadSupport`), across restarts:
+  the setting is `settings` -> `gamepad.enabled` in localStorage.json. Nothing else reaches the
+  game here (no keyboard; the game's touch buttons are HTML the runtime doesn't draw), so it was
+  undone by editing the file over USB.
+- Now: js/storage.js stores and loads that one value as on (also from the .bak), and js/bootstrap.js
+  puts the running game's switch back within half a second (`inputController.setGamepadSupport`).
+  `__rt.keepGamepadSupport = false` gives the game's behaviour. tests/smoke checks both (54/54).
+- The two 1.3.4 logs of that evening (219 s and 474 s, game build battle-scene-BGSwRGDZ, every
+  gamefix rule applied, no warning) end at the title screen: no wave was played, so the trainer
+  start (1.3.4) and the wait after trainer and shop are still unmeasured on a console. `[phase]`
+  lines work there ("LoginPhase: 3.6 s, 1 frames, then TitlePhase").
+
+### Fork 1.3.5, first start with the repaired shader cache, waves 96-101 (log of 2026-12-21, build 509d7c0)
+PCH-1004, 594 s, online, game build index-B2D-_Wkn. First start of 1.3.5: the cache folders were
+completed (listing after it: `v2/v` and `v2/f` 256 folders each, 50 fragment and 14 vertex files).
+- Start: 60 s on the start screen, script evaluated after 18.5 s, frames of 4.4 s, 10.6 s
+  (`initSpeciesDataRegistry`), 4.1 s and 3.9 s under the loading screen, then one of 104 s:
+  `PKR_FIELD_SPRITE_SINGLE...` "built at its first draw" in 83.4 s (5.1-5.3 s in every earlier
+  log; not explained, the first compile that also wrote the cache), 35 variants in 94.3 s. Title
+  at 50 fps from t~267 s. The owner reports the next start: shaders not built again, but a very
+  long black screen after the scripts load and the grey loading screen coming back several times
+  (that log is not in yet; the grey screen is the runtime's notice on a frame of 3 s or more).
+- Play, waves 96-101 (forest, three double battles; then meadow), all wild: no trainer, so 1.3.4's
+  trainer start is still unmeasured. Forest: 17-29 fps, JS p50 30-39 ms, GPU up to 28 ms per
+  frame; meadow, single: 36-40 fps, JS p50 23-25 ms. (Waves 63-69 on 2026-12-19: median 43.5 fps.)
+- `[phase]` lines, after the reward shop: `NextEncounterPhase` 5.7-6.2 s in each of the four wild
+  waves, 132-172 frames. Nothing else waits between the shop and the next command menu, and no
+  frame of a second or more falls in it. So the wait the owner sees after a shop is this phase at
+  ~26 fps; whether its length follows the frame rate (155 frames are 2.6 s at 60 fps) or a load
+  is not settled. Other long phases are the player's (prompts: CheckSwitchPhase 25.6 s,
+  LevelCapPhase 31.9 s, AttemptCapturePhase 24.3 s).
+- Long frames in play: 4.7 s once (`SHAPE_` shader built at its first draw, 4.5 s, at a capture),
+  2.3 s and 1.8 s at the first wave (one a collection), 4.1 s leaving to the title.
+
+### Second start with the shader cache filled; a loading screen that stays up while the game starts (2026-12-21, fork 1.3.5 -> 1.3.6)
+- Second start of 1.3.5 on the console (build 509d7c0): 35 shader variants in 0.5 s (68.7 s without
+  the cache), `PKR_SPRITE_SINGLE` 177 ms and the field sprite program 359 ms (5.2 s each), 9 programs
+  made ahead in 651 ms. Title at 54 fps from t~64 s (t~161 s on 2026-12-21 with 1.3.3).
+- What is left of the start is the game's own work: script evaluated after 17.6 s, then frames of
+  5.5 s, 9.8 s (`initSpeciesDataRegistry`) and 4.4 s (the title's battle scene). The owner saw a
+  long black screen and the grey "Loading" coming back three times: the notice only comes 2.5 s
+  into a frame and goes with it, and between those frames the game's canvas is still black.
+- 1.3.6: from the frame the game's "loading" scene exists to its first phase, the loading screen
+  stays up ("Starting PokeRogue", the game's loader progress in percent, then "Preparing the
+  game"): drawn over each frame presented and from 0.4 s into a long one (main.c
+  `host_boot_cover`, js/bootstrap.js). Off after 5 minutes at the latest; `__rt.bootCover = false`.
+  It shortens nothing. Desktop, offline game: on and off logged once per start, the game's
+  picture intact after it; tests/smoke checks the texts (55/55). Not yet seen on a console.
+
+### Where a battle frame's JS goes, for the low frame rate in double battles (2026-12-22, desktop; fork 1.3.6)
+- Console (log of 2026-12-21, waves 96-101): JS p50 33-40 ms per frame in the forest waves (three
+  doubles, two singles and the title over a forest: all alike), 23-25 ms in the meadow single; GPU
+  11-16 ms per frame, 13-28 draw calls. JS is the limit, not the GPU.
+- Desktop, offline game 5eeb052, `fixtures/run-wave163.json` at the command menu (single battle,
+  52 items): sampling profile, 1059 samples: 81% of the JS under Phaser's render (the camera's
+  display list walk; `ContainerWebGLRenderer` 25.6% self in the native path,
+  `getCurrentProgramSuite` 7.8% self though Phaser 4.3 keeps its last suite), updates 8%.
+  Swapping the arena's biome (volcano, forest, meadow props) changed nothing (2.4-2.9 ms).
+- Render time with one part hidden (3 rounds of 2.5 s each way, noisy: +-0.2 ms), of 1.9 ms:
+  the player's item bar 0.42 (93 visible objects for 52 items), the two battle info boxes 0.23
+  (81 objects), the Pokemon and arena sprites 0.27, the UI windows 0.30. A double battle has four
+  info boxes (~160 objects).
+- No single slow function: the cost is the number of objects walked and batched each frame, most
+  of them UI that does not change from frame to frame. Candidates put to the owner: draw the info
+  boxes and the item bar from a cached texture while they don't change (estimate from the above
+  and a 13-18x console factor: 6-9 ms of ~38 ms in a double battle); the existing `fps30` pacing.
+  Not explained: why the forest waves cost 10 ms more than the meadow one.
+
+### Info boxes and item bars drawn from a cached picture: tried, not kept (2026-12-24, desktop; fork 1.4.4)
+- The owner chose this candidate. A first version (a shim module, `ui_cache.js`, never committed)
+  baked each battle info box and both item bars into a `DynamicTexture` at one texel per screen
+  pixel once their children had not changed for 4 frames, and swapped the container's list for one
+  image while a per-frame signature of all children (position, scale, alpha, frame, tint, crop,
+  text) stayed the same. It ran in the offline game 5eeb052 on `fixtures/run-wave163.json` at the
+  command menu: 4 pictures in use (item bar 496x82, enemy item bar 66x52, info boxes 414x102 and
+  424x132), no container refused.
+- Picture: screenshots with the pictures and with the normal path differ only in the animated
+  enemy sprite, as two normal screenshots do (`compare -metric AE`). The boxes and bars are equal.
+- JS per frame without the time in GL calls (`[perf]`, 2 lines of each, twice): normal 2.8 ms; with
+  the pictures and the signature check 2.8 ms; with the pictures and no check at all 2.1 ms. So the
+  most this can save is 0.7 ms of 2.8 (25%), and a check in JS that is exact costs all of it: the
+  native container path draws a child for about what JS needs to read its fields.
+- Time in GL calls rose from 0.5 to 5.7 ms per frame with the pictures (11 draw calls instead of
+  17) on the desktop's software GL. Not explained, and nothing is known for the console's GPU.
+- Not kept. What would be left: the check in C (reads the same fields the native path reads to
+  draw, so perhaps half of the 0.7 ms stays: a guess), or change notices from the game's own
+  methods (not exact: a change made elsewhere would show a stale picture). The estimate given to
+  the owner before (6-9 ms of ~38 ms on the console) was too high: it counted the drawing saved
+  and not the check.
