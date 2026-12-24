@@ -108,7 +108,7 @@ Performance:
      the *Attr keys (BigInt); on the desktop the plain parse is a quarter of the time (3.0 of 11.6
      ms). A native walk that calls the game's reviver only for those keys (a gamefix rule on its
      exact text) should save ~0.6 s per load. (The BigInt replacer of the saves' JSON.stringify
-     costs only ~10%: not worth it.)
+     was thought to cost only ~10%; log338 showed over half of a save's pause. Done in 1.4.1.)
   2. Back to the title and into the run again (each "retry battle", Continue): one 5-6.4 s frame
      rebuilding the screens, then 1.1 and 2 s frames; ~80 s over 8 resets in log203. Its profile is
      cut off (the slow-frame sampler keeps 1024 samples: 5.3 s "stack not stored"), so first a longer

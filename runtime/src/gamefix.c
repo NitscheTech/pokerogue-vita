@@ -87,6 +87,29 @@
 // way (src/js_host.c parseRevived), calling the reviver only for the first three and doing its BigInt
 // rule itself (which this exact text fixes): 6.5 instead of 11.7 ms on the desktop.
 //
+// saves written with fewer calls: a save writes the system data (220-250 KB) with JSON.stringify and a
+// replacer the engine calls for every one of its ~23,000 members, though it only changes the ~2,000
+// BigInts; then the session data; then both again, with the same replacer, for the upload
+// (PokerogueSavedataApi.updateAll): ~300 of a save's ~540 ms on the Vita (log338). js/core.js
+// __pkrSaveJSON writes the text natively (src/js_host.c saveJSON, the replacer's rule built in, which
+// this exact text fixes) and makes the upload's from the two texts just written.
+//
+// party slots kept: the party screen makes its six slots (~100 objects, 33 of them texts) anew every
+// time it opens and destroys them when it closes: ~285 ms an opening on the Vita, 14 in ten minutes
+// (log338). js/core.js __pkrPartyKeep puts the slots aside instead, and __pkrPartySlot gives one back
+// when everything its setup() shows is unchanged (and nothing the screen did to it is left), else
+// has the game make it. That needs setup() and BattleScene.addPokemonIcon to be the code whose inputs
+// it compares: the guards.
+//
+// party names measured with their own text: a slot makes a text to shorten the name to the slot's
+// width, destroys it and makes the same text again to show it. The first one is shown now.
+//
+// shop's TM lists worked out once: opening the reward shop (SelectModifierPhase.start) works out the
+// weight of every item in the pool, then picks the offered ones; each common, great and ultra TM entry
+// asks every party member for its compatible TMs (learnset, evolution and relearner moves sorted and
+// filtered), 6 Pokemon x 4-6 times: 43% of that work on the desktop. Nothing changes a Pokemon in
+// between, so within that one call js/core.js __pkrShop keeps each answer (a copy is given out).
+//
 // enemy move choice remembers what it asks again: EnemyPokemon.getNextMove (the AI of wild and
 // trainer Pokemon) weighs every usable move against every target with the game's damage formula,
 // simulated (a possible KO, then a score per move and target). Each estimate applies the ability
@@ -164,10 +187,12 @@
 // (its WebGLShader compares the value with the last one). 0.81's battle frames (log111): ~12% of
 // the frame's JS in that method, isOutside and map.
 
+#include <pthread.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "host.h"
 
@@ -178,6 +203,9 @@ typedef struct {
     int max;            // matches to rewrite (0: one; a second copy would be a different game build)
     const char *chunk;  // the chunk it is for ("battle-scene" for assets/battle-scene-HASH.js): when that
                         // chunk is compiled without it, the log says so (the game changed that code)
+    const char *guard_to; // with guard: the code from the match to this text must be the code the rule was
+    uint32_t guard;       // written for (guard_hash), though the rule doesn't rewrite it
+    bool old;             // for the Phaser 3 game: its marker missing from the chunk is no news
 } fix;
 
 static const fix FIXES[] = {
@@ -194,7 +222,7 @@ static const fix FIXES[] = {
      "this.set4fv(`baseVariantColors`,@2.flat()).set4fv(`variantColors`,@4.flat())",
      "else @2=@4=globalThis.__pkrZero128;"
      "this.set4fv(`baseVariantColors`,@2).set4fv(`variantColors`,@4)",
-     "@3=[0,0,0,0],@2=[],@4=[];", "set4fv(`baseVariantColors`", 0, "battle-scene"},
+     "@3=[0,0,0,0],@2=[],@4=[];", "set4fv(`baseVariantColors`", 0, "battle-scene", .old = true},
     {"sprite colours (no fusion)",
      "@1=[0,0,0,0],@2=[],@3=[];for(let @4=0;@4<32;@4++)@2.splice(@2.length,0,...@4<@5.length?@5[@4].map(@6=>@6/255):@1),"
      "@3.splice(@3.length,0,...@4<@7.length?@7[@4]:@1);"
@@ -203,7 +231,7 @@ static const fix FIXES[] = {
      "else for(let @4=0;@4<32;@4++)@2.splice(@2.length,0,...@4<@5.length?@5[@4].map(@6=>@6/255):@1),"
      "@3.splice(@3.length,0,...@4<@7.length?@7[@4]:@1);"
      "this.set4fv(`spriteColors`,@2).set4iv(`fusionSpriteColors`,@3)",
-     NULL, "set4fv(`baseVariantColors`", 0, "battle-scene"},
+     NULL, "set4fv(`baseVariantColors`", 0, "battle-scene", .old = true},
     {"shiny colours kept",
      "&&Object.hasOwn(@1,@2)){let @3=Object.keys(@1[@2]);for(let @4=0;@4<32;@4++)if(@4<@3.length){"
      "let @5=Array.from(Object.values(@6(@3[@4]))),@7=Array.from(Object.values(@6(@1[@2][@3[@4]])));"
@@ -215,7 +243,7 @@ static const fix FIXES[] = {
      "@8.splice(@8.length,0,...@5.map(@A=>@A/255)),@9.splice(@9.length,0,...@7.map(@B=>@B/255))}"
      "else @8.splice(@8.length,0,...@C),@9.splice(@9.length,0,...@C);"
      "typeof pkrK===`object`&&pkrK&&globalThis.__pkrMemo.set(pkrK,[@8,@9])}}else ",
-     "@C=[0,0,0,0],@8=[],@9=[];", "set4fv(`baseVariantColors`", 0, "battle-scene"},
+     "@C=[0,0,0,0],@8=[],@9=[];", "set4fv(`baseVariantColors`", 0, "battle-scene", .old = true},
     {"arena tints per frame",
      ".setBoolean(`isOutside`,@1.arena.isOutside()).set3fv(`overrideTint`,@2().map(@3=>@3/255))"
      ".set3fv(`dayTint`,@1.arena.getDayTint().map(@4=>@4/255)).set3fv(`duskTint`,@1.arena.getDuskTint().map(@5=>@5/255))"
@@ -226,7 +254,7 @@ static const fix FIXES[] = {
      "tc:@7(@1.arena.terrainType).map(@8=>@8/255)})).o).set3fv(`overrideTint`,this.__pkrT.ot)"
      ".set3fv(`dayTint`,this.__pkrT.d).set3fv(`duskTint`,this.__pkrT.du).set3fv(`nightTint`,this.__pkrT.n)"
      ".set3fv(`terrainColor`,this.__pkrT.tc)",
-     NULL, "set1f(`terrainColorRatio`", 0, "battle-scene"},
+     NULL, "set1f(`terrainColorRatio`", 0, "battle-scene", .old = true},
     {"arena tints per frame (Phaser 4)",
      "setupUniforms(@1){super.setupUniforms(@1);let @2=this.programManager,@3=@4.arena;"
      "@2.setUniform(`ignoreTimeTint`,this.current.ignoreTimeTint),@2.setUniform(`terrainColorRatio`,this.current.terrainColorRatio);"
@@ -251,11 +279,11 @@ static const fix FIXES[] = {
      "pkrS=this.__pkrS,pkrF=this.game.loop.frame;"
      "if(pkrS&&pkrS.f===pkrF&&pkrS.s===this.currentShader&&pkrS.m===@3&&pkrS.v===@4&&pkrS.y===@5)return;"
      "this.flush();this.__pkrS={f:pkrF,s:this.currentShader,m:@3,v:@4,y:@5};this.set1f(`time`,@5)",
-     NULL, "set1f(`terrainColorRatio`", 0, "battle-scene"},
+     NULL, "set1f(`terrainColorRatio`", 0, "battle-scene", .old = true},
     {"arena sprites drawn together",
      ".set1f(`terrainColorRatio`,@1)}onBatch(@2){@2&&this.flush()}",
      ".set1f(`terrainColorRatio`,@1)}onBatch(@2){@2&&!(this.__pkrS&&this.name===`FieldSprite`)&&this.flush()}",
-     NULL, "set1f(`terrainColorRatio`", 0, "battle-scene"},
+     NULL, "set1f(`terrainColorRatio`", 0, "battle-scene", .old = true},
     {"item list cursor without a rebuild",
      "processModifierTransferModeUpDownInput(@1){let @2=!1,@3=this.options[this.optionsCursor];"
      "return this.partyUiMode===@4.MODIFIER_TRANSFER&&(@3!==4e3&&(this.transferQuantities[@3]=this.transferQuantitiesMax[@3]),"
@@ -329,6 +357,49 @@ static const fix FIXES[] = {
      "![`natureAttr`,`abilityAttr`,`passiveAttr`].includes(@1)?BigInt(@2??0):@2},"
      "[`gameStats`,`eggs`,`ribbons`],`Attr`,[`natureAttr`,`abilityAttr`,`passiveAttr`])",
      NULL, "parseSystemData", 0, "battle-scene"},
+    // (before the next rule, which would match it too: a missing upload rule then shows in the log)
+    {"saves written with fewer calls (upload)",
+     "async updateAll(@1){try{let @2=JSON.stringify(@1,(@3,@4)=>typeof @4==`bigint`?@4<=0x80000000?Number(@4):@4.toString():@4);",
+     "async updateAll(@1){try{let @2=globalThis.__pkrSaveJSON(@1,(@3,@4)=>typeof @4==`bigint`?@4<=0x80000000?Number(@4):@4.toString():@4);",
+     NULL, "async updateAll(", 0, "common"},
+    {"saves written with fewer calls",
+     "JSON.stringify(@1,(@2,@3)=>typeof @3==`bigint`?@3<=0x80000000?Number(@3):@3.toString():@3)",
+     "globalThis.__pkrSaveJSON(@1,(@2,@3)=>typeof @3==`bigint`?@3<=0x80000000?Number(@3):@3.toString():@3)",
+     NULL, "==`bigint`?", 2, "battle-scene"},
+    {"saves written with fewer calls (session)",
+     "localStorage.setItem(@1(@2.sessionSlotId),@3(JSON.stringify(@4),!1)),`${@2.sessionSlotId}`",
+     "localStorage.setItem(@1(@2.sessionSlotId),@3(globalThis.__pkrSaveJSON(@4),!1)),`${@2.sessionSlotId}`",
+     NULL, "JSON.stringify(", 0, "battle-scene"},
+    // (the first of these must come before "party names": its guard covers the code that one changes)
+    {"party slots kept",
+     "clearPartySlots(){this.partySlots.splice(0,this.partySlots.length),this.partySlotsContainer.removeAll(!0)}",
+     "clearPartySlots(){globalThis.__pkrPartyKeep(this),this.partySlots.splice(0,this.partySlots.length),this.partySlotsContainer.removeAll(!0)}",
+     NULL, "clearPartySlots(){", 0, "loading-scene", "PartyCancelButton=class", 0x05efffa4},
+    {"party slots kept (opening)",
+     "@1=new @2(@3,@4[@5],this.iconAnimHandler,this.partyUiMode,this.tmMoveId,this.modifierItemId);@6.add.existing(@1)",
+     "@1=globalThis.__pkrPartySlot(this,@6,@3,@4[@5],()=>new @2(@3,@4[@5],this.iconAnimHandler,this.partyUiMode,this.tmMoveId,"
+     "this.modifierItemId));@6.add.existing(@1)",
+     NULL, "populatePartySlots(){", 0, "loading-scene"},
+    {"party slots kept (icons)",
+     "addPokemonIcon(@1,@2,@3,@4=.5,@5=.5,@6=!0,@7=!1){",
+     "__pkrIconCode(){}addPokemonIcon(@1,@2,@3,@4=.5,@5=.5,@6=!0,@7=!1){",
+     NULL, "addPokemonIcon(", 0, "battle-scene", "setSeed(", 0x7f55e2f4},
+    {"party names measured with their own text",
+     "@1=addTextObject(0,0,@2,@3.PARTY);for(@4=@1.displayWidth;@4>@5;)@2=`${@2.slice(0,@2.endsWith(`.`)?-2:-1).trimEnd()}.`,"
+     "@1.setText(@2),@4=@1.displayWidth;@1.destroy(),this.slotName=addTextObject(0,0,@2,@3.PARTY),",
+     "@1=addTextObject(0,0,@2,@3.PARTY);for(@4=@1.displayWidth;@4>@5;)@2=`${@2.slice(0,@2.endsWith(`.`)?-2:-1).trimEnd()}.`,"
+     "@1.setText(@2),@4=@1.displayWidth;this.slotName=@1,",
+     NULL, "this.slotName=addTextObject(", 0, "loading-scene"},
+    {"shop's TM lists worked out once",
+     "this.isCopy||@1(@2,this.getPoolType(),this.rerollCount);let @3=this.getModifierCount();this.typeOptions=this.getModifierTypeOptions(@3);",
+     "globalThis.__pkrShop(()=>{this.isCopy||@1(@2,this.getPoolType(),this.rerollCount)},!1);let @3=this.getModifierCount();"
+     "globalThis.__pkrShop(()=>{this.typeOptions=this.getModifierTypeOptions(@3)},!0);",
+     NULL, "this.getModifierTypeOptions(", 0, "battle-scene"},
+    {"shop's TM lists worked out once (list)",
+     "getCompatibleTms(@1=!1,@2=!1,@3=!1){let @4=new Set(",
+     "getCompatibleTms(@1=!1,@2=!1,@3=!1){return globalThis.__pkrTms(this,@1,@2,@3,()=>this.__pkrCompatibleTms(@1,@2,@3))}"
+     "__pkrCompatibleTms(@1,@2,@3){let @4=new Set(",
+     NULL, "getCompatibleTms(", 0, "loading-scene"},
     // The game parses each move's animation (battle-anims/<move>.json: AnimConfig frames) once and
     // keeps it for the session: ~0.5 MB of JS a wave late in a run (log256). js/sprite_gc.js drops
     // those of moves no Pokemon in either party has at a new biome; the game loads them again
@@ -457,6 +528,27 @@ static size_t match_at(const char *s, const char *e, const char *p, caps *c) {
     return (size_t)(s - s0);
 }
 
+// A hash of the code from s to the text `to` whatever its minified names are: identifiers of one or
+// two letters that aren't members (".x") count as the same. 0: `to` isn't there.
+static uint32_t guard_hash(const char *s, const char *e, const char *to) {
+    size_t tl = strlen(to);
+    uint32_t h = 2166136261u;
+    for (const char *p = s; p + tl <= e;) {
+        if (*p == *to && !memcmp(p, to, tl)) return h ? h : 1;
+        const char *q = p + 1;
+        if (ident_char(*p)) {
+            while (q < e && ident_char(*q)) q++;
+            if (q - p <= 2 && !(*p >= '0' && *p <= '9') && (p == s || p[-1] != '.')) {
+                h = (h ^ '@') * 16777619u;
+                p = q;
+                continue;
+            }
+        }
+        for (; p < q; p++) h = (h ^ (unsigned char)*p) * 16777619u;
+    }
+    return 0;
+}
+
 // Appends template t with the captures filled in.
 static void expand(char *out, size_t *o, const char *t, const caps *c) {
     for (; *t; t++) {
@@ -492,36 +584,114 @@ static void chunk_name(const char *url, char *out, size_t n) {
     memcpy(out, b, l), out[l] = 0;
 }
 
-// A rule that no longer finds its code changes nothing (the game's own code runs), so it only
-// shows here: one line per rule its chunk was compiled without. Compiling happens once per game
-// update (later starts load the compiled code), so it is in the log of that first start.
-// The chunk is the one with at least one of its rules' markers: a build can have more chunks of a
-// name (2026-11-30: a 0 KB loading-scene-Bd_SGN5S.js beside the real one). Only rules whose marker
-// is in the chunk are reported (the Phaser 3 game's pipeline rules have markers only its code has,
-// so the Phaser 4 game doesn't warn about them); a rule that lost its marker goes unreported here
-// (the log check compares the rules applied with the file's).
-static void warn_missed(const char *url, const int *hits, const bool *has_marker) {
-    char name[64];
-    chunk_name(url, name, sizeof name);
-    if (!name[0]) return;
-    bool ours = false;
-    for (int f = 0; f < NFIX && !ours; f++) ours = has_marker[f] && !strcmp(FIXES[f].chunk, name);
-    if (!ours) return;
-    const char *base = strrchr(url, '/') + 1;
-    for (int f = 0; f < NFIX; f++) {
-        const fix *x = &FIXES[f];
-        int max = x->max > 0 ? x->max : 1;
-        if (strcmp(x->chunk, name) || hits[f] >= max || !has_marker[f]) continue;
-        bool other = false; // another form of the rule (the same name) applied
-        for (int g = 0; g < NFIX && !other; g++)
-            other = g != f && hits[g] >= (FIXES[g].max > 0 ? FIXES[g].max : 1) && !strcmp(FIXES[g].name, x->name);
-        if (other) continue;
-        if (hits[f]) host_log("[gamefix] WARNING %s: \"%s\" matched %d of %d places: the game changed that code", base, x->name, hits[f], max);
-        else host_log("[gamefix] WARNING %s: \"%s\" not applied: the game changed that code (its own code runs)", base, x->name);
+// A rule that no longer finds its code changes nothing (the game's own code runs), so it only shows
+// in the log, one line per rule its chunk was compiled without, and in js/compat.js's message.
+// Compiling happens once per game update (later starts load the compiled code), so the rules missed
+// are also written beside the compiled code (.miss) and read again when that is loaded.
+// The chunk is the one with at least one of its rules' markers, or a big one: a build can have more
+// chunks of a name (2026-11-30: a 0 KB loading-scene-Bd_SGN5S.js beside the real one).
+#define BIG_CHUNK (100 * 1024)
+#define NAMES 8
+static pthread_mutex_t miss_lock = PTHREAD_MUTEX_INITIALIZER; // (chunks are compiled on worker threads)
+static char *missed;                                          // "file\trule\twhy\n"...
+static char names_loaded[NAMES][64];                          // chunks with rules, whichever file they came in
+static int nloaded;
+
+static bool has_rules(const char *name) {
+    for (int f = 0; f < NFIX; f++)
+        if (!strcmp(FIXES[f].chunk, name)) return true;
+    return false;
+}
+
+static void miss_path(const char *bc_path, char *out, size_t n) {
+    const char *dot = strrchr(bc_path, '.');
+    snprintf(out, n, "%.*s.miss", (int)(dot ? dot - bc_path : (long)strlen(bc_path)), bc_path);
+}
+
+// Adds "file\trule\twhy" lines to the list and the log; those there already are left out.
+static void note_missed(char *lines) {
+    char *save = NULL;
+    for (char *l = strtok_r(lines, "\n", &save); l; l = strtok_r(NULL, "\n", &save)) {
+        char *rule = strchr(l, '\t'), *why = rule ? strchr(rule + 1, '\t') : NULL;
+        if (!why) continue;
+        pthread_mutex_lock(&miss_lock);
+        size_t old = missed ? strlen(missed) : 0, n = strlen(l);
+        char *m = missed && strstr(missed, l) ? NULL : realloc(missed, old + n + 2);
+        if (m) memcpy(m + old, l, n), memcpy(m + old + n, "\n", 2), missed = m;
+        pthread_mutex_unlock(&miss_lock);
+        if (m) host_log("[gamefix] WARNING %.*s: \"%.*s\" %s", (int)(rule - l), l, (int)(why - rule - 1), rule + 1, why + 1);
     }
 }
 
-char *gamefix_source(const char *url, const char *src, size_t len, size_t *out_len) {
+static void warn_missed(const char *url, const char *bc_path, size_t len, const int *hits, const bool *has_marker) {
+    char name[64], path[720];
+    chunk_name(url, name, sizeof name);
+    if (!name[0] || !has_rules(name)) return;
+    bool ours = len > BIG_CHUNK;
+    for (int f = 0; f < NFIX && !ours; f++) ours = has_marker[f] && !strcmp(FIXES[f].chunk, name);
+    if (!ours) return;
+    const char *base = strrchr(url, '/') + 1;
+    char lines[NFIX * 200];
+    size_t o = 0;
+    lines[0] = 0;
+    for (int f = 0; f < NFIX; f++) {
+        const fix *x = &FIXES[f];
+        int max = x->max > 0 ? x->max : 1;
+        if (strcmp(x->chunk, name) || hits[f] >= max || (!has_marker[f] && x->old)) continue;
+        bool other = false; // another form of the rule (the same name) applied, or is in the list
+        for (int g = 0; g < NFIX && !other; g++)
+            other = g != f && !strcmp(FIXES[g].name, x->name) && (hits[g] >= (FIXES[g].max > 0 ? FIXES[g].max : 1) || (g < f && !hits[f]));
+        if (other || sizeof lines - o < 200) continue;
+        if (hits[f]) o += (size_t)snprintf(lines + o, 200, "%.60s\t%.60s\tmatched %d of %d places: the game changed that code\n", base, x->name, hits[f], max);
+        else o += (size_t)snprintf(lines + o, 200, "%.60s\t%.60s\tnot applied: the game changed that code (its own code runs)\n", base, x->name);
+    }
+    if (o) snprintf(path, sizeof path, "%s/bytecode", g_cfg.data_dir), mkdir(path, 0777);
+    miss_path(bc_path, path, sizeof path);
+    FILE *fp = o ? fopen(path, "wb") : NULL;
+    if (fp) fwrite(lines, 1, o, fp), fclose(fp);
+    if (!o) remove(path);
+    note_missed(lines);
+}
+
+// A module was loaded, compiled now or before.
+void gamefix_loaded(const char *url, const char *bc_path) {
+    char name[64], path[720], lines[NFIX * 200];
+    chunk_name(url, name, sizeof name);
+    if (g_cfg.no_gamefix || !name[0] || !has_rules(name)) return;
+    pthread_mutex_lock(&miss_lock);
+    bool known = false;
+    for (int i = 0; i < nloaded && !known; i++) known = !strcmp(names_loaded[i], name);
+    if (!known && nloaded < NAMES) snprintf(names_loaded[nloaded++], sizeof names_loaded[0], "%s", name);
+    pthread_mutex_unlock(&miss_lock);
+    miss_path(bc_path, path, sizeof path);
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    lines[fread(lines, 1, sizeof lines - 1, f)] = 0;
+    fclose(f);
+    note_missed(lines);
+}
+
+// The rules missed so far, and with an empty rule the chunks no loaded file is named after. To be freed.
+char *gamefix_missed(void) {
+    if (g_cfg.no_gamefix) return NULL;
+    pthread_mutex_lock(&miss_lock);
+    size_t n = missed ? strlen(missed) : 0, cap = n + NAMES * 160 + 1;
+    char *out = malloc(cap);
+    if (out) {
+        memcpy(out, missed ? missed : "", n + 1);
+        for (int f = 0; f < NFIX; f++) {
+            const char *c = FIXES[f].chunk;
+            bool seen = false;
+            for (int i = 0; i < nloaded && !seen; i++) seen = !strcmp(names_loaded[i], c);
+            for (int g = 0; g < f && !seen; g++) seen = !strcmp(FIXES[g].chunk, c); // listed already
+            if (!seen && cap - n > 160) n += (size_t)snprintf(out + n, 160, "%.60s\t\tno file of that name was loaded: none of its rules ran\n", c);
+        }
+    }
+    pthread_mutex_unlock(&miss_lock);
+    return out;
+}
+
+char *gamefix_source(const char *url, const char *bc_path, const char *src, size_t len, size_t *out_len) {
     if (g_cfg.no_gamefix || !src) return NULL;
     int hits_of[NFIX];
     memset(hits_of, 0, sizeof hits_of);
@@ -534,12 +704,15 @@ char *gamefix_source(const char *url, const char *src, size_t len, size_t *out_l
         for (size_t i = 0; !has_marker[f] && i + ml <= len; i++) has_marker[f] = src[i] == mk[0] && !memcmp(src + i, mk, ml);
         any |= has_marker[f];
     }
-    if (!any) return NULL;
+    if (!any) {
+        warn_missed(url, bc_path, len, hits_of, has_marker);
+        return NULL;
+    }
 
     char *cur = NULL;
     size_t cur_len = len;
     const char *in = src;
-    char applied[1024] = ""; // every rule's name: the battle scene chunk has over a dozen
+    char applied[2048] = ""; // every rule's name: the battle scene chunk has over a dozen
     for (int f = 0; f < NFIX; f++) {
         const fix *x = &FIXES[f];
         if (!has_marker[f]) continue;
@@ -562,6 +735,13 @@ char *gamefix_source(const char *url, const char *src, size_t len, size_t *out_l
                 free(b);
                 if (!found) continue;
             }
+            if (x->guard_to) {
+                uint32_t h = guard_hash(s, e, x->guard_to);
+                if (h != x->guard) {
+                    host_log("[gamefix] \"%s\": the code it relies on is 0x%08x here, not 0x%08x", x->name, h, x->guard);
+                    continue;
+                }
+            }
             size_t rlen = expanded_len(x->replace, &c);
             char *out = malloc(cur_len - m + rlen + 1);
             if (!out) break;
@@ -580,7 +760,7 @@ char *gamefix_source(const char *url, const char *src, size_t len, size_t *out_l
         hits_of[f] = hits;
         if (hits) snprintf(applied + strlen(applied), sizeof applied - strlen(applied), "%s%s", applied[0] ? ", " : "", x->name);
     }
-    warn_missed(url, hits_of, has_marker);
+    warn_missed(url, bc_path, len, hits_of, has_marker);
     if (!cur) return NULL;
     const char *base = strrchr(url, '/');
     host_log("[gamefix] %s: %s", base ? base + 1 : url, applied);

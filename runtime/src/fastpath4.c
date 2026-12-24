@@ -2464,6 +2464,661 @@ static JSValue js_p4_draw_setup(JSContext *ctx, JSValueConst this_val, int argc,
     return JS_UNDEFINED;
 }
 
+// ---------------------------------------------------------------- batch flushes
+// BatchHandlerQuad.run and what it calls for each group of quads: the batch entries, the shader's
+// texture count (finalizeTextureCount), the program (ProgramManager.getCurrentProgramSuite), the
+// uniforms and the vertex upload (WebGLBufferWrapper.update). 29% of a battle frame's JS on the Vita
+// (log338, 1.3.2): the game's sprites are a batch each. The steps, their order and the GL calls are
+// Phaser's; a function that isn't Phaser's (or one of these) is called as Phaser calls it.
+//
+// getCurrentProgramSuite: Phaser remembers the last configuration (_lastSuite) and builds a key, a
+// string of all the additions' names, for any other. Here the last few are kept, each in an object
+// like Phaser's own that becomes _lastSuite when it matches, so Phaser's code finds what it expects.
+// They are compared by what the key is made of (names, disable flags, features) and the base shader.
+
+#define BA(X) \
+    X(instanceCount) X(onRunBegin) X(onRunEnd) X(pushCurrentBatchEntry) X(programManager) X(bytesPerIndexPerInstance) \
+    X(indicesPerInstance) X(manager) X(renderer) X(vertexBufferLayout) X(buffer) X(batchEntries) X(_batchEntryPool) \
+    X(renderOptions) X(texRes) X(bytesPerInstance) X(setupUniforms) X(length) X(unit) X(finalizeTextureCount) \
+    X(getCurrentProgramSuite) X(program) X(vao) X(setupTextureUniforms) X(texture) X(applyUniforms) X(drawElements) \
+    X(count) X(start) X(topology) X(currentBatchEntry) X(batchUnit) X(lighting) X(_textureCountAdditions) \
+    X(currentConfig) X(additions) X(tags) X(base) X(features) X(_lastSuite) X(suite) X(key) X(baseName) X(name) \
+    X(vertexShader) X(fragmentShader) X(names) X(disabled) X(disable) X(programs) X(_pkrSuites) X(uniforms) \
+    X(setUniform) X(_resolution) X(width) X(height) X(setProjectionMatrixFromDrawingContext) X(setProjectionMatrix) \
+    X(projectionWidth) X(projectionHeight) X(projectionFlipY) X(projectionMatrix) X(val) X(multiTexturing) \
+    X(_textureResolutions) X(uniformRequests) X(set) X(has) X(entries) X(size) X(uResolution) X(uProjectionMatrix) \
+    X(update) X(bind) X(bufferType) X(bufferUsage) X(_updateView) X(viewU8) X(byteLength) X(dataBuffer) X(subarray) \
+    X(bufferData) X(_gpuByteLength) X(_bindState) X(bindings) X(glWrapper) X(updateBindingsArrayBuffer) X(state) X(gl)
+enum {
+#define X(n) B_##n,
+    BA(X)
+#undef X
+    B_COUNT
+};
+static const char *const b_names[B_COUNT] = {
+#define X(n) #n,
+    BA(X)
+#undef X
+};
+static JSAtom BT[B_COUNT], b_mainres;
+// Phaser's functions (js/fastpath4.js "flushes"), and the native ones standing in for them.
+#define BF(X) \
+    X(run) X(pushCurrentBatchEntry) X(finalizeTextureCount) X(getCurrentProgramSuite) X(setupUniforms) \
+    X(setupTextureUniforms) X(setUniform) X(runBegin) X(runEnd) X(applyUniforms) \
+    X(applyUniformsFast) X(wpwSetUniform) X(mapSet) X(mapHas) X(drawElementsFast) X(drawElements) X(bufferUpdate) X(bufferBind) \
+    X(updateBindingsArrayBuffer) X(setProjFromCtx) X(setProj)
+enum {
+#define X(n) BF_##n,
+    BF(X)
+#undef X
+    BF_COUNT
+};
+static const char *const bf_names[BF_COUNT] = {
+#define X(n) #n,
+    BF(X)
+#undef X
+};
+#define BF_NATIVE 7 // the first 7 have a native version
+static JSValue BFN[BF_COUNT], BNF[BF_NATIVE], b_str_texture, b_str_texcount;
+static bool b_ready;
+static double st_flushes, st_flush_draws, st_suite_last, st_suite_kept, st_suite_js;
+
+static JSValue bget(JSContext *ctx, JSValueConst o, int a) { return JS_GetProperty(ctx, o, BT[a]); }
+static int bset(JSContext *ctx, JSValueConst o, int a, JSValue v) { return JS_SetProperty(ctx, o, BT[a], v) < 0 ? -1 : 0; }
+static int bnum(JSContext *ctx, JSValueConst o, int a, double *out) {
+    JSValue v = bget(ctx, o, a);
+    if (JS_IsException(v)) return -1;
+    if (is_num(v, out)) return 0;
+    int r = JS_ToFloat64(ctx, out, v);
+    JS_FreeValue(ctx, v);
+    return r ? -1 : 0;
+}
+static int bbool(JSContext *ctx, JSValueConst o, int a) { // !!o[a], -1
+    JSValue v = bget(ctx, o, a);
+    if (JS_IsException(v)) return -1;
+    int r = JS_ToBool(ctx, v);
+    JS_FreeValue(ctx, v);
+    return r;
+}
+static int blen(JSContext *ctx, JSValueConst arr, uint32_t *n) {
+    double d;
+    if (bnum(ctx, arr, B_length, &d)) return -1;
+    *n = d > 0 ? (uint32_t)d : 0;
+    return 0;
+}
+static bool b_is(JSContext *ctx, JSValueConst o, int a, JSValueConst f) {
+    JSValue v = bget(ctx, o, a);
+    if (JS_IsException(v)) { JS_FreeValue(ctx, JS_GetException(ctx)); return false; }
+    bool r = same_fn(v, f);
+    JS_FreeValue(ctx, v);
+    return r;
+}
+static JSValue bcall(JSContext *ctx, JSValueConst o, int a, int argc, JSValueConst *argv) {
+    JSValue f = bget(ctx, o, a);
+    if (JS_IsException(f)) return f;
+    JSValue r = JS_Call(ctx, f, o, argc, argv);
+    JS_FreeValue(ctx, f);
+    return r;
+}
+static int bcall_v(JSContext *ctx, JSValueConst o, int a, int argc, JSValueConst *argv) {
+    JSValue r = bcall(ctx, o, a, argc, argv);
+    if (JS_IsException(r)) return -1;
+    JS_FreeValue(ctx, r);
+    return 0;
+}
+// a === b, at once for the same string (shader sources are kilobytes).
+static bool b_eq(JSContext *ctx, JSValueConst a, JSValueConst b) {
+    if (JS_VALUE_GET_TAG(a) == JS_VALUE_GET_TAG(b) && (JS_IsString(a) || JS_IsObject(a)) &&
+        JS_VALUE_GET_PTR(a) == JS_VALUE_GET_PTR(b)) return true;
+    return JS_IsStrictEqual(ctx, a, b);
+}
+
+// pm.setUniform(name, value): this.uniforms[name] = value. Takes v.
+static int set_uniform(JSContext *ctx, JSValueConst pm, JSAtom name, JSValue v) {
+    if (JS_IsException(v)) return -1;
+    int rc = -1;
+    if (b_is(ctx, pm, B_setUniform, BNF[BF_setUniform])) {
+        JSValue u = bget(ctx, pm, B_uniforms);
+        if (JS_IsException(u)) { JS_FreeValue(ctx, v); return -1; }
+        rc = JS_SetProperty(ctx, u, name, v) < 0 ? -1 : 0;
+        JS_FreeValue(ctx, u);
+        return rc;
+    }
+    JSValue args[2] = {JS_AtomToString(ctx, name), v};
+    rc = bcall_v(ctx, pm, B_setUniform, 2, args);
+    JS_FreeValue(ctx, args[0]);
+    JS_FreeValue(ctx, v);
+    return rc;
+}
+static JSValue js_b_set_uniform(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    JSAtom name = JS_ValueToAtom(ctx, argc > 0 ? argv[0] : JS_UNDEFINED);
+    if (name == JS_ATOM_NULL) return JS_EXCEPTION;
+    JSValue u = bget(ctx, this_val, B_uniforms);
+    int rc = JS_IsException(u) ? -1 : JS_SetProperty(ctx, u, name, argc > 1 ? JS_DupValue(ctx, argv[1]) : JS_UNDEFINED);
+    JS_FreeValue(ctx, u);
+    JS_FreeAtom(ctx, name);
+    return rc < 0 ? JS_EXCEPTION : JS_UNDEFINED;
+}
+
+// BatchHandlerQuad.pushCurrentBatchEntry.
+static int push_entry(JSContext *ctx, JSValueConst bh) {
+    JSValue cur = bget(ctx, bh, B_currentBatchEntry), list = JS_UNDEFINED, texs = JS_UNDEFINED, pool = JS_UNDEFINED, ne = JS_UNDEFINED;
+    int rc = -1;
+    double cnt, inst;
+    uint32_t n;
+    if (JS_IsException(cur) || bnum(ctx, cur, B_count, &cnt)) goto out;
+    if (cnt < 1) { rc = 0; goto out; }
+    list = bget(ctx, bh, B_batchEntries);
+    if (JS_IsException(list) || blen(ctx, list, &n) || JS_SetPropertyUint32(ctx, list, n, JS_DupValue(ctx, cur)) < 0) goto out;
+    texs = bget(ctx, cur, B_texture);
+    if (JS_IsException(texs) || blen(ctx, texs, &n)) goto out;
+    for (uint32_t i = 0; i < n; i++) {
+        JSValue t = JS_GetPropertyUint32(ctx, texs, i);
+        int r = JS_IsException(t) ? -1 : bset(ctx, t, B_batchUnit, JS_NewInt32(ctx, -1));
+        JS_FreeValue(ctx, t);
+        if (r) goto out;
+    }
+    pool = bget(ctx, bh, B__batchEntryPool);
+    if (JS_IsException(pool) || blen(ctx, pool, &n) || bnum(ctx, bh, B_instanceCount, &inst)) goto out;
+    if (n > 0) { // pop
+        ne = JS_GetPropertyUint32(ctx, pool, n - 1);
+        if (JS_IsException(ne) || bset(ctx, pool, B_length, JS_NewUint32(ctx, n - 1))) goto out;
+    } else {
+        ne = JS_NewObject(ctx);
+        JSValue arr = JS_NewArray(ctx);
+        if (JS_IsException(ne) || JS_IsException(arr)) { JS_FreeValue(ctx, arr); goto out; }
+        // (in Phaser's order: start, count, unit, texture)
+        if (bset(ctx, ne, B_start, JS_NewInt32(ctx, 0)) || bset(ctx, ne, B_count, JS_NewInt32(ctx, 0)) ||
+            bset(ctx, ne, B_unit, JS_NewInt32(ctx, 0))) { JS_FreeValue(ctx, arr); goto out; }
+        if (bset(ctx, ne, B_texture, arr)) goto out;
+    }
+    if (bset(ctx, ne, B_start, JS_NewNumber(ctx, inst)) || bset(ctx, ne, B_count, JS_NewInt32(ctx, 0)) ||
+        bset(ctx, ne, B_unit, JS_NewInt32(ctx, 0))) goto out;
+    rc = bset(ctx, bh, B_currentBatchEntry, JS_DupValue(ctx, ne));
+out:
+    JS_FreeValue(ctx, ne), JS_FreeValue(ctx, pool), JS_FreeValue(ctx, texs), JS_FreeValue(ctx, list), JS_FreeValue(ctx, cur);
+    return rc;
+}
+static JSValue js_b_push_entry(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)argc, (void)argv;
+    return push_entry(ctx, this_val) ? JS_EXCEPTION : JS_UNDEFINED;
+}
+
+// tags.indexOf(want) !== -1 for an array of strings. 0/1, -1.
+static int tag_in(JSContext *ctx, JSValueConst tags, JSValueConst want) {
+    uint32_t n;
+    if (blen(ctx, tags, &n)) return -1;
+    for (uint32_t i = 0; i < n; i++) {
+        JSValue t = JS_GetPropertyUint32(ctx, tags, i);
+        if (JS_IsException(t)) return -1;
+        bool e = b_eq(ctx, t, want);
+        JS_FreeValue(ctx, t);
+        if (e) return 1;
+    }
+    return 0;
+}
+
+// BatchHandlerQuad.finalizeTextureCount(count). A count seen for the first time (its additions are
+// made then) runs Phaser's; so does anything unexpected (doing it again from the start is harmless).
+static int finalize_count(JSContext *ctx, JSValueConst bh, JSValueConst count) {
+    JSValue ro = bget(ctx, bh, B_renderOptions), made = JS_UNDEFINED, pair = JS_UNDEFINED, r = JS_UNDEFINED, i = JS_UNDEFINED;
+    JSValue pm = JS_UNDEFINED, cfg = JS_UNDEFINED, adds = JS_UNDEFINED;
+    int rc = -1, lit;
+    double c = 1;
+    if (JS_IsException(ro) || (lit = bbool(ctx, ro, B_lighting)) < 0) goto out;
+    if (!lit && !is_num(count, &c)) goto js;
+    if (!(c >= 0 && c < 4096 && c == (uint32_t)c)) goto js;
+    made = bget(ctx, bh, B__textureCountAdditions);
+    pair = JS_IsException(made) ? JS_EXCEPTION : JS_GetPropertyUint32(ctx, made, (uint32_t)c);
+    if (JS_IsException(pair)) goto out;
+    if (!JS_IsArray(pair)) goto js;
+    r = JS_GetPropertyUint32(ctx, pair, 0), i = JS_GetPropertyUint32(ctx, pair, 1);
+    pm = bget(ctx, bh, B_programManager);
+    cfg = JS_IsException(pm) ? JS_EXCEPTION : bget(ctx, pm, B_currentConfig);
+    adds = JS_IsException(cfg) ? JS_EXCEPTION : bget(ctx, cfg, B_additions);
+    uint32_t n;
+    if (JS_IsException(r) || JS_IsException(i) || JS_IsException(adds) || blen(ctx, adds, &n)) goto out;
+    bool o = false, s = false;
+    for (uint32_t k = 0; k < n && !(o && s); k++) {
+        JSValue l = JS_GetPropertyUint32(ctx, adds, k);
+        if (JS_IsException(l)) goto out;
+        if (same_obj(l, r)) o = true;
+        else if (same_obj(l, i)) s = true;
+        else {
+            JSValue tags = bget(ctx, l, B_tags);
+            if (JS_IsException(tags)) { JS_FreeValue(ctx, l); goto out; }
+            if (JS_ToBool(ctx, tags)) {
+                if (!JS_IsArray(tags)) { JS_FreeValue(ctx, tags), JS_FreeValue(ctx, l); goto js; }
+                int t = o ? 0 : tag_in(ctx, tags, b_str_texture);
+                if (t == 1) o = true;
+                else if (!t && !s) { t = tag_in(ctx, tags, b_str_texcount); if (t == 1) s = true, t = 2; }
+                if (t > 0) t = JS_SetPropertyUint32(ctx, adds, k, JS_DupValue(ctx, t == 1 ? r : i));
+                if (t < 0) { JS_FreeValue(ctx, tags), JS_FreeValue(ctx, l); goto out; }
+            }
+            JS_FreeValue(ctx, tags);
+        }
+        JS_FreeValue(ctx, l);
+    }
+    rc = 0;
+    goto out;
+js:
+    {
+        JSValue v = JS_Call(ctx, BFN[BF_finalizeTextureCount], bh, 1, &count);
+        rc = JS_IsException(v) ? -1 : 0;
+        JS_FreeValue(ctx, v);
+    }
+out:
+    JS_FreeValue(ctx, adds), JS_FreeValue(ctx, cfg), JS_FreeValue(ctx, pm), JS_FreeValue(ctx, i), JS_FreeValue(ctx, r);
+    JS_FreeValue(ctx, pair), JS_FreeValue(ctx, made), JS_FreeValue(ctx, ro);
+    return rc;
+}
+static JSValue js_b_finalize(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    return finalize_count(ctx, this_val, argc > 0 ? argv[0] : JS_UNDEFINED) ? JS_EXCEPTION : JS_UNDEFINED;
+}
+
+// The current configuration of a program manager, read once per lookup.
+#define MAX_ADDS 48
+typedef struct {
+    JSValue base[3];       // name, vertexShader, fragmentShader
+    JSValue feats;
+    uint32_t n, nf;
+    JSValue name[MAX_ADDS];
+    bool off[MAX_ADDS];
+} suite_cfg;
+
+// Whether snapshot s (Phaser's _lastSuite or one like it) is of configuration c, its program still
+// the manager's: *out = the suite. 0/1, -1.
+static int suite_match(JSContext *ctx, JSValueConst s, const suite_cfg *c, JSValueConst programs, JSValue *out) {
+    static const int base[3] = {B_baseName, B_vertexShader, B_fragmentShader};
+    JSValue suite = bget(ctx, s, B_suite), names = JS_UNDEFINED, dis = JS_UNDEFINED, feats = JS_UNDEFINED;
+    int rc = JS_IsException(suite) ? -1 : 0;
+    uint32_t n;
+    if (rc || !JS_IsObject(suite)) goto out;
+    for (int k = 0; k < 3; k++) {
+        JSValue v = bget(ctx, s, base[k]);
+        if (JS_IsException(v)) { rc = -1; goto out; }
+        bool e = b_eq(ctx, v, c->base[k]);
+        JS_FreeValue(ctx, v);
+        if (!e) goto out;
+    }
+    names = bget(ctx, s, B_names), dis = bget(ctx, s, B_disabled), feats = bget(ctx, s, B_features);
+    if (JS_IsException(names) || JS_IsException(dis) || JS_IsException(feats)) { rc = -1; goto out; }
+    if (blen(ctx, names, &n)) { rc = -1; goto out; }
+    if (n != c->n) goto out;
+    // (the last added change most often: from the end)
+    for (uint32_t k = n; k-- > 0;) {
+        JSValue v = JS_GetPropertyUint32(ctx, dis, k);
+        if (JS_IsException(v)) { rc = -1; goto out; }
+        bool e = JS_ToBool(ctx, v) == c->off[k];
+        JS_FreeValue(ctx, v);
+        if (!e) goto out;
+        v = JS_GetPropertyUint32(ctx, names, k);
+        if (JS_IsException(v)) { rc = -1; goto out; }
+        e = b_eq(ctx, v, c->name[k]);
+        JS_FreeValue(ctx, v);
+        if (!e) goto out;
+    }
+    if (blen(ctx, feats, &n)) { rc = -1; goto out; }
+    if (n != c->nf) goto out;
+    for (uint32_t k = 0; k < n; k++) {
+        JSValue a = JS_GetPropertyUint32(ctx, feats, k), b = JS_GetPropertyUint32(ctx, c->feats, k);
+        bool bad = JS_IsException(a) || JS_IsException(b), e = !bad && b_eq(ctx, a, b);
+        JS_FreeValue(ctx, a), JS_FreeValue(ctx, b);
+        if (bad) { rc = -1; goto out; }
+        if (!e) goto out;
+    }
+    {   // this.programs[key] === suite
+        JSValue key = bget(ctx, s, B_key);
+        JSAtom ka = JS_IsException(key) ? JS_ATOM_NULL : JS_ValueToAtom(ctx, key);
+        JS_FreeValue(ctx, key);
+        if (ka == JS_ATOM_NULL) { rc = -1; goto out; }
+        JSValue p = JS_GetProperty(ctx, programs, ka);
+        JS_FreeAtom(ctx, ka);
+        if (JS_IsException(p)) { rc = -1; goto out; }
+        rc = same_obj(p, suite);
+        JS_FreeValue(ctx, p);
+    }
+    if (rc) *out = JS_DupValue(ctx, suite);
+out:
+    JS_FreeValue(ctx, feats), JS_FreeValue(ctx, dis), JS_FreeValue(ctx, names), JS_FreeValue(ctx, suite);
+    return rc;
+}
+
+static JSValue new_snapshot(JSContext *ctx) { // as ProgramManager's constructor makes _lastSuite
+    static const int strs[4] = {B_key, B_baseName, B_vertexShader, B_fragmentShader};
+    static const int arrs[4] = {B_additions, B_names, B_disabled, B_features};
+    JSValue s = JS_NewObject(ctx);
+    if (JS_IsException(s)) return s;
+    int bad = bset(ctx, s, B_suite, JS_NULL);
+    for (int k = 0; k < 4; k++) bad |= bset(ctx, s, strs[k], JS_NewString(ctx, ""));
+    for (int k = 0; k < 4; k++) bad |= bset(ctx, s, arrs[k], JS_NewArray(ctx));
+    if (bad) { JS_FreeValue(ctx, s); return JS_EXCEPTION; }
+    return s;
+}
+
+#define KEPT_SUITES 8
+// ProgramManager.getCurrentProgramSuite().
+static JSValue current_suite(JSContext *ctx, JSValueConst pm) {
+    static uint32_t turn;
+    suite_cfg c;
+    c.n = c.nf = 0;
+    for (int k = 0; k < 3; k++) c.base[k] = JS_UNDEFINED;
+    c.feats = JS_UNDEFINED;
+    JSValue cfg = bget(ctx, pm, B_currentConfig), base = JS_UNDEFINED, adds = JS_UNDEFINED, programs = JS_UNDEFINED;
+    JSValue last = JS_UNDEFINED, kept = JS_UNDEFINED, res = JS_EXCEPTION;
+    uint32_t n = 0, nk = 0;
+    if (JS_IsException(cfg)) goto out;
+    base = bget(ctx, cfg, B_base), adds = bget(ctx, cfg, B_additions), c.feats = bget(ctx, cfg, B_features);
+    programs = bget(ctx, pm, B_programs), last = bget(ctx, pm, B__lastSuite), kept = bget(ctx, pm, B__pkrSuites);
+    if (JS_IsException(base) || JS_IsException(adds) || JS_IsException(c.feats) || JS_IsException(programs) ||
+        JS_IsException(last) || JS_IsException(kept)) goto out;
+    if (blen(ctx, adds, &n) || blen(ctx, c.feats, &c.nf)) goto out;
+    if (n > MAX_ADDS || !JS_IsObject(last)) goto js;
+    c.base[0] = bget(ctx, base, B_name), c.base[1] = bget(ctx, base, B_vertexShader), c.base[2] = bget(ctx, base, B_fragmentShader);
+    if (JS_IsException(c.base[0]) || JS_IsException(c.base[1]) || JS_IsException(c.base[2])) goto out;
+    for (; c.n < n; c.n++) {
+        JSValue a = JS_GetPropertyUint32(ctx, adds, c.n);
+        if (JS_IsException(a)) goto out;
+        c.name[c.n] = bget(ctx, a, B_name);
+        int off = JS_IsException(c.name[c.n]) ? -1 : bbool(ctx, a, B_disable);
+        JS_FreeValue(ctx, a);
+        if (off < 0) { JS_FreeValue(ctx, c.name[c.n]); goto out; }
+        c.off[c.n] = off;
+    }
+    int m = suite_match(ctx, last, &c, programs, &res);
+    if (m) { st_suite_last += m > 0; goto out; }
+    if (!JS_IsArray(kept)) {
+        JS_FreeValue(ctx, kept);
+        kept = JS_NewArray(ctx);
+        if (JS_IsException(kept) || JS_SetPropertyUint32(ctx, kept, 0, JS_DupValue(ctx, last)) < 0 ||
+            JS_DefinePropertyValue(ctx, pm, BT[B__pkrSuites], JS_DupValue(ctx, kept), JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE) < 0) goto out;
+    }
+    if (blen(ctx, kept, &nk)) goto out;
+    for (uint32_t k = 0; k < nk; k++) {
+        JSValue s = JS_GetPropertyUint32(ctx, kept, k);
+        if (JS_IsException(s)) goto out;
+        m = same_obj(s, last) ? 0 : suite_match(ctx, s, &c, programs, &res);
+        if (m > 0 && bset(ctx, pm, B__lastSuite, JS_DupValue(ctx, s))) JS_FreeValue(ctx, res), res = JS_EXCEPTION, m = -1;
+        JS_FreeValue(ctx, s);
+        if (m) { st_suite_kept += m > 0; goto out; }
+    }
+    {   // not seen: Phaser's code fills another snapshot (an unused one is filled as it is)
+        int used = bbool(ctx, last, B_suite);
+        if (used < 0) goto out;
+        if (used) {
+            JSValue s = new_snapshot(ctx);
+            if (JS_IsException(s)) goto out;
+            uint32_t at = nk < KEPT_SUITES ? nk : turn++ % KEPT_SUITES;
+            if (JS_SetPropertyUint32(ctx, kept, at, JS_DupValue(ctx, s)) < 0) { JS_FreeValue(ctx, s); goto out; }
+            if (bset(ctx, pm, B__lastSuite, s)) goto out;
+        }
+    }
+js:
+    st_suite_js++;
+    res = JS_Call(ctx, BFN[BF_getCurrentProgramSuite], pm, 0, NULL);
+out:
+    for (uint32_t k = 0; k < c.n; k++) JS_FreeValue(ctx, c.name[k]);
+    for (int k = 0; k < 3; k++) JS_FreeValue(ctx, c.base[k]);
+    JS_FreeValue(ctx, kept), JS_FreeValue(ctx, last), JS_FreeValue(ctx, programs), JS_FreeValue(ctx, c.feats);
+    JS_FreeValue(ctx, adds), JS_FreeValue(ctx, base), JS_FreeValue(ctx, cfg);
+    return res;
+}
+static JSValue js_b_suite(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)argc, (void)argv;
+    return current_suite(ctx, this_val);
+}
+
+// BatchHandlerQuad.setupUniforms(drawingContext); with lighting, Phaser's.
+static int setup_uniforms(JSContext *ctx, JSValueConst bh, JSValueConst dctx) {
+    JSValue ro = bget(ctx, bh, B_renderOptions), pm = JS_UNDEFINED, res = JS_UNDEFINED, r = JS_UNDEFINED, w = JS_UNDEFINED, h = JS_UNDEFINED;
+    int rc = -1, lit;
+    if (JS_IsException(ro) || (lit = bbool(ctx, ro, B_lighting)) < 0) goto out;
+    if (lit) {
+        JSValue v = JS_Call(ctx, BFN[BF_setupUniforms], bh, 1, &dctx);
+        rc = JS_IsException(v) ? -1 : 0;
+        JS_FreeValue(ctx, v);
+        goto out;
+    }
+    pm = bget(ctx, bh, B_programManager), res = bget(ctx, bh, B__resolution), r = bget(ctx, dctx, B_renderer);
+    w = bget(ctx, dctx, B_width), h = bget(ctx, dctx, B_height);
+    if (JS_IsException(pm) || JS_IsException(res) || JS_IsException(r) || JS_IsException(w) || JS_IsException(h)) goto out;
+    if (JS_SetPropertyUint32(ctx, res, 0, JS_DupValue(ctx, w)) < 0 || JS_SetPropertyUint32(ctx, res, 1, JS_DupValue(ctx, h)) < 0) goto out;
+    if (set_uniform(ctx, pm, BT[B_uResolution], JS_DupValue(ctx, res))) goto out;
+    bool same = b_is(ctx, r, B_setProjectionMatrixFromDrawingContext, BFN[BF_setProjFromCtx]) && b_is(ctx, r, B_setProjectionMatrix, BFN[BF_setProj]);
+    if (same) { // the renderer's matrix is already this size's
+        JSValue pw = bget(ctx, r, B_projectionWidth), ph = bget(ctx, r, B_projectionHeight), pf = bget(ctx, r, B_projectionFlipY);
+        same = JS_IsStrictEqual(ctx, w, pw) && JS_IsStrictEqual(ctx, h, ph) && JS_IsStrictEqual(ctx, JS_FALSE, pf);
+        JS_FreeValue(ctx, pw), JS_FreeValue(ctx, ph), JS_FreeValue(ctx, pf);
+    }
+    if (!same && bcall_v(ctx, r, B_setProjectionMatrixFromDrawingContext, 1, &dctx)) goto out;
+    JSValue m = bget(ctx, r, B_projectionMatrix);
+    JSValue val = JS_IsException(m) ? JS_EXCEPTION : bget(ctx, m, B_val);
+    JS_FreeValue(ctx, m);
+    rc = set_uniform(ctx, pm, BT[B_uProjectionMatrix], val);
+out:
+    JS_FreeValue(ctx, h), JS_FreeValue(ctx, w), JS_FreeValue(ctx, r), JS_FreeValue(ctx, res), JS_FreeValue(ctx, pm), JS_FreeValue(ctx, ro);
+    return rc;
+}
+static JSValue js_b_setup_uniforms(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    return setup_uniforms(ctx, this_val, argc > 0 ? argv[0] : JS_UNDEFINED) ? JS_EXCEPTION : JS_UNDEFINED;
+}
+
+// BatchHandlerQuad.setupTextureUniforms(textures).
+static int setup_texture_uniforms(JSContext *ctx, JSValueConst bh, JSValueConst texs) {
+    JSValue ro = bget(ctx, bh, B_renderOptions), pm = JS_UNDEFINED, sizes = JS_UNDEFINED;
+    int rc = -1, mt;
+    uint32_t n = 1;
+    if (JS_IsException(ro) || (mt = bbool(ctx, ro, B_multiTexturing)) < 0) goto out;
+    pm = bget(ctx, bh, B_programManager), sizes = bget(ctx, bh, B__textureResolutions);
+    if (JS_IsException(pm) || JS_IsException(sizes) || (mt && blen(ctx, texs, &n))) goto out;
+    if (bset(ctx, sizes, B_length, JS_NewUint32(ctx, n * 2))) goto out;
+    for (uint32_t i = 0; i < n; i++) {
+        JSValue t = JS_GetPropertyUint32(ctx, texs, i);
+        if (JS_IsException(t)) goto out;
+        JSValue w = bget(ctx, t, B_width), h = JS_IsException(w) ? JS_EXCEPTION : bget(ctx, t, B_height);
+        JS_FreeValue(ctx, t);
+        if (JS_IsException(h)) { JS_FreeValue(ctx, w); goto out; }
+        if (JS_SetPropertyUint32(ctx, sizes, i * 2, w) < 0) { JS_FreeValue(ctx, h); goto out; }
+        if (JS_SetPropertyUint32(ctx, sizes, i * 2 + 1, h) < 0) goto out;
+    }
+    rc = set_uniform(ctx, pm, b_mainres, JS_DupValue(ctx, sizes));
+out:
+    JS_FreeValue(ctx, sizes), JS_FreeValue(ctx, pm), JS_FreeValue(ctx, ro);
+    return rc;
+}
+static JSValue js_b_setup_texture_uniforms(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    return setup_texture_uniforms(ctx, this_val, argc > 0 ? argv[0] : JS_UNDEFINED) ? JS_EXCEPTION : JS_UNDEFINED;
+}
+
+// pm.applyUniforms(program): js/fastpath4.js's when installed, done here.
+static int apply_uniforms(JSContext *ctx, JSValueConst pm, JSValueConst program) {
+    if (b_is(ctx, pm, B_applyUniforms, BFN[BF_applyUniformsFast]) && b_is(ctx, program, B_setUniform, BFN[BF_wpwSetUniform])) {
+        JSValue req = bget(ctx, program, B_uniformRequests);
+        if (JS_IsObject(req) && b_is(ctx, req, B_set, BFN[BF_mapSet]) && b_is(ctx, req, B_has, BFN[BF_mapHas])) {
+            JSValue args[3] = {bget(ctx, pm, B_uniforms), bget(ctx, req, B_entries), bget(ctx, req, B_size)};
+            JSValue n = JS_IsException(args[0]) || JS_IsException(args[1]) || JS_IsException(args[2]) ? JS_EXCEPTION
+                        : js_p4_apply_uniforms(ctx, JS_UNDEFINED, 3, args);
+            free_n(ctx, args, 3);
+            int rc = JS_IsException(n) ? -1 : bset(ctx, req, B_size, n);
+            JS_FreeValue(ctx, req);
+            return rc;
+        }
+        JS_FreeValue(ctx, req);
+    }
+    return bcall_v(ctx, pm, B_applyUniforms, 1, &program);
+}
+
+// buffer.update(bytes) for a vertex buffer that isn't static: bind(), then bufferData of the used
+// part (the view of it kept while its size stays).
+static int buffer_update(JSContext *ctx, JSValueConst buf, double bytes) {
+    JSValue r = JS_UNDEFINED, gl = JS_UNDEFINED, gw = JS_UNDEFINED, view = JS_UNDEFINED, usage = JS_UNDEFINED;
+    int rc = -1;
+    double type, use;
+    if (!d_ready || !b_is(ctx, buf, B_update, BFN[BF_bufferUpdate]) || !b_is(ctx, buf, B_bind, BFN[BF_bufferBind])) goto js;
+    r = bget(ctx, buf, B_renderer);
+    gl = JS_IsException(r) ? JS_EXCEPTION : bget(ctx, r, B_gl), gw = JS_IsException(gl) ? JS_EXCEPTION : bget(ctx, r, B_glWrapper);
+    usage = JS_IsException(gw) ? JS_EXCEPTION : bget(ctx, buf, B_bufferUsage);
+    if (JS_IsException(usage) || bnum(ctx, buf, B_bufferType, &type)) goto out;
+    if (type != K_ARRAY_BUFFER || !is_num(usage, &use) || use == 0x88E4 /* STATIC_DRAW */ ||
+        !b_is(ctx, gw, B_updateBindingsArrayBuffer, BFN[BF_updateBindingsArrayBuffer])) goto js;
+    {
+        JSValue bs = bget(ctx, buf, B__bindState), sb = JS_IsException(bs) ? JS_EXCEPTION : bget(ctx, bs, B_bindings);
+        JSValue st = JS_IsException(sb) ? JS_EXCEPTION : bget(ctx, gw, B_state), cb = JS_IsException(st) ? JS_EXCEPTION : bget(ctx, st, B_bindings);
+        int e = JS_IsException(cb) ? -1 : upd_buffer(ctx, sb, cb, D_arrayBuffer, K_ARRAY_BUFFER, "ARRAY_BUFFER", false, gl);
+        JS_FreeValue(ctx, cb), JS_FreeValue(ctx, st), JS_FreeValue(ctx, sb), JS_FreeValue(ctx, bs);
+        if (e) goto out;
+    }
+    view = bget(ctx, buf, B__updateView);
+    if (JS_IsException(view)) goto out;
+    bool fits = false;
+    if (JS_IsObject(view)) {
+        double bl;
+        if (bnum(ctx, view, B_byteLength, &bl)) goto out;
+        if (bl == bytes) {
+            JSValue a = bget(ctx, view, B_buffer), b = bget(ctx, buf, B_dataBuffer);
+            fits = same_obj(a, b);
+            JS_FreeValue(ctx, a), JS_FreeValue(ctx, b);
+        }
+    }
+    if (!fits) {
+        JS_FreeValue(ctx, view);
+        JSValue u8 = bget(ctx, buf, B_viewU8), args[2] = {JS_NewInt32(ctx, 0), JS_NewNumber(ctx, bytes)};
+        view = JS_IsException(u8) ? JS_EXCEPTION : bcall(ctx, u8, B_subarray, 2, args);
+        JS_FreeValue(ctx, u8);
+        if (JS_IsException(view) || bset(ctx, buf, B__updateView, JS_DupValue(ctx, view))) goto out;
+    }
+    {
+        JSValue args[3] = {JS_NewInt32(ctx, K_ARRAY_BUFFER), view, usage};
+        if (bcall_v(ctx, gl, B_bufferData, 3, args)) goto out;
+    }
+    rc = bset(ctx, buf, B__gpuByteLength, JS_NewNumber(ctx, bytes));
+    goto out;
+js:
+    {
+        JSValue v = JS_NewNumber(ctx, bytes);
+        rc = bcall_v(ctx, buf, B_update, 1, &v);
+    }
+out:
+    JS_FreeValue(ctx, usage), JS_FreeValue(ctx, view), JS_FreeValue(ctx, gw), JS_FreeValue(ctx, gl), JS_FreeValue(ctx, r);
+    return rc;
+}
+
+// o[a](arg), an own native version called directly.
+#define STEP(o, a, fast, arg) (b_is(ctx, o, B_##a, BNF[BF_##a]) ? (fast) : bcall_v(ctx, o, B_##a, 1, arg))
+
+// BatchHandlerQuad.run(drawingContext).
+static int flush_run(JSContext *ctx, JSValueConst bh, JSValueConst dctx) {
+    double inst, bpi, ipi, bytes;
+    if (bnum(ctx, bh, B_instanceCount, &inst)) return -1;
+    if (inst == 0) return 0;
+    if (!b_is(ctx, bh, B_onRunBegin, BFN[BF_runBegin]) && bcall_v(ctx, bh, B_onRunBegin, 1, &dctx)) return -1;
+    if (b_is(ctx, bh, B_pushCurrentBatchEntry, BNF[BF_pushCurrentBatchEntry]) ? push_entry(ctx, bh)
+                                                                           : bcall_v(ctx, bh, B_pushCurrentBatchEntry, 0, NULL)) return -1;
+    int rc = -1;
+    JSValue pm = bget(ctx, bh, B_programManager), mgr = bget(ctx, bh, B_manager), list = bget(ctx, bh, B_batchEntries);
+    JSValue pool = bget(ctx, bh, B__batchEntryPool), ro = bget(ctx, bh, B_renderOptions), lay = bget(ctx, bh, B_vertexBufferLayout);
+    JSValue r = JS_UNDEFINED, buf = JS_UNDEFINED, topo = JS_UNDEFINED, suite = JS_NULL, last = JS_NULL, unit_v = JS_UNDEFINED;
+    JSValue m = JS_UNDEFINED, texs = JS_UNDEFINED, prog = JS_UNDEFINED, vao = JS_UNDEFINED;
+    if (JS_IsException(pm) || JS_IsException(mgr) || JS_IsException(list) || JS_IsException(pool) || JS_IsException(ro) || JS_IsException(lay)) goto out;
+    r = bget(ctx, mgr, B_renderer), buf = bget(ctx, lay, B_buffer);
+    int res = bbool(ctx, ro, B_texRes);
+    if (JS_IsException(r) || JS_IsException(buf) || res < 0) goto out;
+    if (bnum(ctx, bh, B_bytesPerIndexPerInstance, &bpi) || bnum(ctx, bh, B_indicesPerInstance, &ipi) || bnum(ctx, bh, B_bytesPerInstance, &bytes)) goto out;
+    if (buffer_update(ctx, buf, inst * bytes)) goto out;
+    if (STEP(bh, setupUniforms, setup_uniforms(ctx, bh, dctx), &dctx)) goto out;
+    uint32_t n;
+    double unit = -1;
+    if (blen(ctx, list, &n)) goto out;
+    bool own_draw = b_is(ctx, r, B_drawElements, BFN[BF_drawElementsFast]);
+    for (uint32_t p = 0; p < n; p++) {
+        double mu;
+        m = JS_GetPropertyUint32(ctx, list, p);
+        if (JS_IsException(m)) goto out;
+        texs = bget(ctx, m, B_texture), unit_v = bget(ctx, m, B_unit);
+        if (JS_IsException(texs) || JS_IsException(unit_v)) goto out;
+        mu = to_num(ctx, unit_v);
+        if (mu != unit || !JS_IsObject(suite)) {
+            if (STEP(bh, finalizeTextureCount, finalize_count(ctx, bh, unit_v), &unit_v)) goto out;
+            JS_FreeValue(ctx, suite);
+            suite = b_is(ctx, pm, B_getCurrentProgramSuite, BNF[BF_getCurrentProgramSuite]) ? current_suite(ctx, pm)
+                                                                                         : bcall(ctx, pm, B_getCurrentProgramSuite, 0, NULL);
+            if (JS_IsException(suite)) goto out;
+            unit = mu;
+        }
+        if (JS_IsObject(suite)) {
+            double cnt, start;
+            prog = bget(ctx, suite, B_program), vao = bget(ctx, suite, B_vao);
+            if (JS_IsException(prog) || JS_IsException(vao)) goto out;
+            if (res && STEP(bh, setupTextureUniforms, setup_texture_uniforms(ctx, bh, texs), &texs)) goto out;
+            if (res || !same_obj(prog, last)) {
+                if (apply_uniforms(ctx, pm, prog)) goto out;
+                JS_FreeValue(ctx, last);
+                last = JS_DupValue(ctx, prog);
+            }
+            topo = bget(ctx, bh, B_topology);
+            if (JS_IsException(topo) || bnum(ctx, m, B_count, &cnt) || bnum(ctx, m, B_start, &start)) goto out;
+            JSValueConst args[8] = {r, dctx, texs, prog, vao, JS_NewNumber(ctx, cnt * ipi), JS_NewNumber(ctx, start * bpi), topo};
+            JSValue d = own_draw ? js_p4_draw(ctx, JS_UNDEFINED, 8, args) : JS_FALSE;
+            if (JS_IsException(d)) goto out;
+            if (!JS_ToBool(ctx, d)) {
+                // (not ours, or one of the functions it mirrors isn't Phaser's)
+                JSValue v = own_draw ? JS_Call(ctx, BFN[BF_drawElements], r, 7, args + 1) : bcall(ctx, r, B_drawElements, 7, args + 1);
+                if (JS_IsException(v)) goto out;
+                JS_FreeValue(ctx, v);
+            }
+            JS_FreeValue(ctx, topo), JS_FreeValue(ctx, vao), JS_FreeValue(ctx, prog);
+            topo = vao = prog = JS_UNDEFINED;
+            st_flush_draws++;
+        }
+        uint32_t np;
+        if (bset(ctx, texs, B_length, JS_NewInt32(ctx, 0)) || blen(ctx, pool, &np) || JS_SetPropertyUint32(ctx, pool, np, m) < 0) { m = JS_UNDEFINED; goto out; }
+        JS_FreeValue(ctx, texs), JS_FreeValue(ctx, unit_v);
+        m = texs = unit_v = JS_UNDEFINED;
+    }
+    if (bset(ctx, bh, B_instanceCount, JS_NewInt32(ctx, 0))) goto out;
+    m = bget(ctx, bh, B_currentBatchEntry);
+    if (JS_IsException(m) || bset(ctx, m, B_start, JS_NewInt32(ctx, 0)) || bset(ctx, list, B_length, JS_NewInt32(ctx, 0))) goto out;
+    if (!b_is(ctx, bh, B_onRunEnd, BFN[BF_runEnd]) && bcall_v(ctx, bh, B_onRunEnd, 1, &dctx)) goto out;
+    st_flushes++;
+    rc = 0;
+out:
+    JS_FreeValue(ctx, topo), JS_FreeValue(ctx, vao), JS_FreeValue(ctx, prog), JS_FreeValue(ctx, unit_v), JS_FreeValue(ctx, texs), JS_FreeValue(ctx, m);
+    JS_FreeValue(ctx, last), JS_FreeValue(ctx, suite), JS_FreeValue(ctx, buf), JS_FreeValue(ctx, r);
+    JS_FreeValue(ctx, lay), JS_FreeValue(ctx, ro), JS_FreeValue(ctx, pool), JS_FreeValue(ctx, list), JS_FreeValue(ctx, mgr), JS_FreeValue(ctx, pm);
+    return rc;
+}
+static JSValue js_b_run(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    return flush_run(ctx, this_val, argc > 0 ? argv[0] : JS_UNDEFINED) ? JS_EXCEPTION : JS_UNDEFINED;
+}
+
+// p4FlushSetup({run, ...}): Phaser's functions (bf_names; applyUniformsFast and drawElementsFast are
+// js/fastpath4.js's), once. Returns the native versions of the first BF_NATIVE, by the same names.
+static JSValue js_p4_flush_setup(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    static JSCFunction *const native[BF_NATIVE] = {js_b_run, js_b_push_entry, js_b_finalize, js_b_suite, js_b_setup_uniforms,
+                                                   js_b_setup_texture_uniforms, js_b_set_uniform};
+    static const int args[BF_NATIVE] = {1, 0, 1, 0, 1, 1, 2};
+    if (b_ready) return JS_ThrowTypeError(ctx, "p4FlushSetup: once");
+    if (argc < 1 || !JS_IsObject(argv[0])) return JS_ThrowTypeError(ctx, "p4FlushSetup: options");
+    for (int i = 0; i < BF_COUNT; i++) {
+        BFN[i] = JS_GetPropertyStr(ctx, argv[0], bf_names[i]);
+        if (!JS_IsFunction(ctx, BFN[i])) {
+            for (int k = 0; k <= i; k++) JS_FreeValue(ctx, BFN[k]), BFN[k] = JS_UNDEFINED;
+            return JS_ThrowTypeError(ctx, "p4FlushSetup: %s is not a function", bf_names[i]);
+        }
+    }
+    for (int i = 0; i < B_COUNT; i++) BT[i] = JS_NewAtom(ctx, b_names[i]);
+    b_mainres = JS_NewAtom(ctx, "uMainResolution[0]");
+    b_str_texture = JS_NewString(ctx, "TEXTURE"), b_str_texcount = JS_NewString(ctx, "TexCount");
+    JSValue out = JS_NewObject(ctx);
+    for (int i = 0; i < BF_NATIVE; i++) {
+        BNF[i] = JS_NewCFunction(ctx, native[i], bf_names[i], args[i]);
+        JS_SetPropertyStr(ctx, out, bf_names[i], JS_DupValue(ctx, BNF[i]));
+    }
+    b_ready = true;
+    return out;
+}
+
 static JSValue js_p4_render_stats(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val, (void)argc, (void)argv;
     JSValue o = JS_NewObject(ctx);
@@ -2481,6 +3136,11 @@ static JSValue js_p4_render_stats(JSContext *ctx, JSValueConst this_val, int arg
     JS_SetPropertyStr(ctx, o, "batchCalls", JS_NewFloat64(ctx, st_batch));
     JS_SetPropertyStr(ctx, o, "trimmed", JS_NewFloat64(ctx, st_trim));
     JS_SetPropertyStr(ctx, o, "drawsNative", JS_NewFloat64(ctx, st_draws_native));
+    JS_SetPropertyStr(ctx, o, "flushes", JS_NewFloat64(ctx, st_flushes));
+    JS_SetPropertyStr(ctx, o, "flushDraws", JS_NewFloat64(ctx, st_flush_draws));
+    JS_SetPropertyStr(ctx, o, "suiteLast", JS_NewFloat64(ctx, st_suite_last));
+    JS_SetPropertyStr(ctx, o, "suiteKept", JS_NewFloat64(ctx, st_suite_kept));
+    JS_SetPropertyStr(ctx, o, "suiteJS", JS_NewFloat64(ctx, st_suite_js));
     JS_SetPropertyStr(ctx, o, "drawsJS", JS_NewFloat64(ctx, st_draws_js));
     return o;
 }
@@ -2546,5 +3206,6 @@ void fastpath4_register(JSContext *ctx, JSValue native) {
     JS_SetPropertyStr(ctx, native, "p4RenderEnable", JS_NewCFunction(ctx, js_p4_render_enable, "p4RenderEnable", 1));
     JS_SetPropertyStr(ctx, native, "p4DrawSetup", JS_NewCFunction(ctx, js_p4_draw_setup, "p4DrawSetup", 1));
     JS_SetPropertyStr(ctx, native, "p4Draw", JS_NewCFunction(ctx, js_p4_draw, "p4Draw", 8));
+    JS_SetPropertyStr(ctx, native, "p4FlushSetup", JS_NewCFunction(ctx, js_p4_flush_setup, "p4FlushSetup", 1));
     JS_SetPropertyStr(ctx, native, "p4RenderStats", JS_NewCFunction(ctx, js_p4_render_stats, "p4RenderStats", 0));
 }

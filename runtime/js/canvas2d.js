@@ -112,35 +112,37 @@
     lineWidth: 1, lineCap: "butt", lineJoin: "miter", miterLimit: 10, font: "10px sans-serif",
     textAlign: "start", textBaseline: "alphabetic", direction: "inherit", letterSpacing: "0px",
     shadowColor: "rgba(0, 0, 0, 0)", shadowBlur: 0, shadowOffsetX: 0, shadowOffsetY: 0,
-    imageSmoothingEnabled: true, imageSmoothingQuality: "low", filter: "none", lineDashOffset: 0,
+    imageSmoothingEnabled: true, imageSmoothingQuality: "low", filter: "none", lineDashOffset: 0, dash: Object.freeze([]),
   };
+  // A context's state holds what was set and inherits the rest: a text sizes its canvas twice each
+  // time it is laid out, which copied all ~20 defaults each time.
+  const newState = (from) => Object.assign(Object.create(DEFAULTS), from);
 
   class CanvasRenderingContext2D {
     constructor(canvas, attrs) {
       this.canvas = canvas;
       this._n = canvas._native;
-      this._s = { ...DEFAULTS, dash: [] };
+      this._s = newState();
       this._stack = [];
-      this._fontInfo = null;
-      this._applyFont();
+      this._fontDirty = true;
     }
     getContextAttributes() { return { alpha: true, desynchronized: false, colorSpace: "srgb", willReadFrequently: false }; }
     _resized() {
       // Resizing a canvas resets its context state.
-      this._s = { ...DEFAULTS, dash: [] };
+      this._s = newState();
       this._stack = [];
-      this._applyFont();
+      this._fontDirty = true;
     }
 
     // -- state
-    save() { this._stack.push({ ...this._s }); this._n.save(); }
+    save() { if (this._fontDirty) this._applyFont(); this._stack.push(newState(this._s)); this._n.save(); }
     restore() {
       const s = this._stack.pop();
       if (!s) return;
       this._n.restore();
       const fontChanged = s.font !== this._s.font;
       this._s = s;
-      if (fontChanged) this._applyFont();
+      if (fontChanged) this._fontDirty = true;
     }
     reset() { this._resized(); this._n.setTransform(1, 0, 0, 1, 0, 0); this.clearRect(0, 0, this.canvas.width, this.canvas.height); }
 
@@ -164,7 +166,7 @@
     set font(v) {
       v = String(v);
       if (v === this._s.font) return; // already applied
-      if (parseFont(v)) { this._s.font = v; this._applyFont(); }
+      if (parseFont(v)) { this._s.font = v; this._fontDirty = true; }
     }
     get textAlign() { return this._s.textAlign; }
     set textAlign(v) { this._s.textAlign = v; }
@@ -195,9 +197,10 @@
     setLineDash(d) { this._s.dash = [...d]; }
     getLineDash() { return [...this._s.dash]; }
 
+    // Given to the native canvas when text is next measured or drawn (or its state saved).
     _applyFont() {
       const f = parseFont(this._s.font) || parseFont(DEFAULTS.font);
-      this._fontInfo = f;
+      this._fontDirty = false;
       for (const fam of f.families) if (this._n.setFont(fam, f.size, f.bold, f.italic)) return;
     }
 
@@ -267,17 +270,20 @@
     }
     fillText(text, x, y) {
       if (this._n.measureOnly) return;
+      if (this._fontDirty) this._applyFont();
       text = String(text);
       const [tx, ty] = this._textPos(text, x, y);
       this._withShadow(() => this._n.fillText(text, tx, ty), false);
     }
     strokeText(text, x, y) {
       if (this._n.measureOnly) return;
+      if (this._fontDirty) this._applyFont();
       text = String(text);
       const [tx, ty] = this._textPos(text, x, y);
       this._withShadow(() => this._n.strokeText(text, tx, ty), true);
     }
     measureText(text) {
+      if (this._fontDirty) this._applyFont();
       const [w, asc, desc, left, right] = this._n.measureText(String(text)) || NO_METRICS;
       return new TextMetrics(w, asc, desc, left, right);
     }

@@ -8,6 +8,7 @@
 // the fast paths on and off, two frames each; the frames must match call for call. Logs
 // "[test] PASS/FAIL" lines and "[test] DONE ...".
 import * as Phaser from "./phaser4.js";
+import * as partyChunk from "./partyslots-Pk7rTstJ.js"; // a chunk: src/gamefix.c rewrites it
 
 // The game's bundle assigns window.Phaser the same way; the runtime patches Phaser the moment it is
 // assigned (js/bootstrap.js).
@@ -100,6 +101,12 @@ class TestScene extends Phaser.Scene {
       tex2.add("g" + i, 0, i * 16, 0, 16, 16);
     }
     tex2.refresh();
+    // A third with smooth pixel art: its draws send the size of each texture (setupTextureUniforms).
+    const tex3 = this.textures.createCanvas("atlas3", 32, 16), ctx3 = tex3.getContext();
+    ctx3.fillStyle = "#cc8822";
+    ctx3.fillRect(2, 2, 28, 12);
+    tex3.refresh();
+    tex3.setSmoothPixelArt(true);
     this.cameras.main.setBackgroundColor("#202830");
 
     // Loose sprites and images straight on the display list.
@@ -112,6 +119,7 @@ class TestScene extends Phaser.Scene {
       s.setOrigin((i % 3) / 2, (i % 2) / 2);
     }
     for (let i = 0; i < 6; i++) this.add.image(30 + i * 50, 62, i % 2 ? "atlas" : "atlas2", (i % 2 ? "f" : "g") + (i % 4));
+    for (let i = 0; i < 4; i++) this.add.image(350 + i * 40, 62, i % 3 ? "atlas3" : "atlas").setScale(1.3).setAngle(i * 9);
     // Animations (the update list visits the sprites whose animation plays): looping, loose and in a
     // container, and one that plays once.
     const frames = (n) => Array.from({ length: n }, (_, i) => ({ key: "atlas", frame: "f" + i }));
@@ -279,13 +287,58 @@ async function run() {
   const before = state();
   await nextFrames(game, 2);
   report("phaser4: container children keep their alpha and scroll factor", state() === before, before);
-  // Phaser 4.3 remembers the texture count's additions and the last program itself (it replaced
-  // js/fastpath4.js 3, which is offered only to a Phaser without that); the probe below compares
-  // the GL calls with Phaser's.
-  const bhq = game.renderer.renderNodes.getNode("BatchHandlerQuad");
-  report("phaser4: batch flushes reuse the texture count and program",
-    !!(bhq.programManager._lastSuite && bhq.programManager._lastSuite.suite) && !groups.includes("batches"),
-    groups.includes("batches") ? "batches group installed" : "Phaser's own");
+  // Batch flushes in C (js/fastpath4.js 15): every flush of Phaser's batch handler and of the test's
+  // own; programs found among the remembered ones, not looked up by key each time. The probe below
+  // compares the GL calls with Phaser's.
+  report("phaser4: batch flushes made natively", groups.includes("flushes") && d.flushes >= 12 && d.flushDraws >= d.flushes && d.suiteJS === 0 && d.suiteLast + d.suiteKept >= 12,
+    JSON.stringify({ flushes: d.flushes, draws: d.flushDraws, last: d.suiteLast, kept: d.suiteKept, js: d.suiteJS }));
+  // The same configurations in turn, native and Phaser's: the same program, and Phaser's own records
+  // (the additions in place, _lastSuite) as its code leaves them.
+  {
+    const bh = game.renderer.renderNodes.getNode("BatchHandlerQuad"), pm = bh.programManager, bad = [];
+    const adds = pm.currentConfig.additions, adds0 = adds.slice(), max = Math.min(4, bh.maxTexturesPerBatch);
+    const names = () => adds.map((a) => (a.disable ? "-" : "") + a.name).join(",");
+    for (let round = 0; round < 3; round++) for (let n = 1; n <= max; n++) for (const feature of [null, "PKRTEST"]) {
+      if (feature) pm.addFeature(feature);
+      const one = (fast) => {
+        fp.set(fast);
+        bh.finalizeTextureCount(n);
+        const s = pm.getCurrentProgramSuite(), l = pm._lastSuite;
+        return [s, names(), pm.currentConfig.features.join(), l.suite === s && pm.programs[l.key] === s && l.names.length === adds0.length];
+      };
+      const a = one(true), b = one(false), c = one(true);
+      if (!a[0] || a[0] !== b[0] || c[0] !== a[0] || a[1] !== b[1] || a[2] !== b[2] || !a[3] || !b[3] || !c[3]) bad.push(n + (feature || "") + ": " + a[1] + " / " + b[1]);
+      if (feature) pm.removeFeature(feature);
+    }
+    // An addition renamed in place is another configuration; a program no longer the manager's isn't given.
+    fp.set(true);
+    const s0 = pm.getCurrentProgramSuite(), a = adds[0], name = a.name;
+    a.name = name + "2";
+    const s1 = pm.getCurrentProgramSuite();
+    a.name = name;
+    const s2 = pm.getCurrentProgramSuite();
+    if (s1 === s0 || s2 !== s0) bad.push("renamed addition");
+    const key = pm._lastSuite.key;
+    delete pm.programs[key];
+    const s3 = pm.getCurrentProgramSuite();
+    if (s3 === s0 || pm.programs[key] !== s3) bad.push("deleted program");
+    adds.length = 0;
+    adds.push(...adds0);
+    report("phaser4: native program lookups pick Phaser's program", bad.length === 0, bad.join("; ") || max + " texture counts");
+  }
+  // The look for shader programs to make ahead (js/bootstrap.js programsAhead) stops when nothing is
+  // left to make, and starts again for a node added later.
+  {
+    const mgr = game.renderer.renderNodes, before = rt.programsAheadListening();
+    const late = new TestBatchHandler(mgr, { name: "TestLate" });
+    late.programManager.addAddition({ name: "TestLateAddition", additions: {} });
+    mgr.addNode("TestLate", late);
+    const during = rt.programsAheadListening();
+    await nextFrames(game, 3);
+    const made = Object.keys(late.programManager.programs).length;
+    report("phaser4: shader programs looked for only when a node is added", !before && during && !rt.programsAheadListening() && made === 1,
+      JSON.stringify({ before, during, after: rt.programsAheadListening(), made }));
+  }
   // Shader additions switched on and off again (smooth pixel art, as BatchHandlerQuad.updateShaderConfig
   // does): the program found is Phaser's for each setting.
   {
@@ -776,6 +829,61 @@ async function run() {
     }
     report("phaser4: a DynamicTexture keeps one GPU texture and draws the same", !detail, detail);
   }
+  // js/core.js __pkrPartySlot (gamefix.c "party slots kept"): the party screen's slots given back at
+  // the next opening look as the game's code makes them, whatever changed in between, and one whose
+  // Pokemon changed, or that the screen left changed, is made again.
+  {
+    const text = await (await fetch("./partyslots-Pk7rTstJ.js")).text();
+    const plain = new Function(text.replace(/export function/g, "function") + "\nreturn { makeParty };")();
+    const GP = [Phaser.GameObjects.Container, Phaser.GameObjects.Sprite, Phaser.GameObjects.Image, Phaser.GameObjects.Text].map((c) => c.prototype);
+    for (const p of GP) p.setPositionRelative = function (e, t, n) { return this.setPosition(e.x + e.width * (0.5 - 0.5 - e.originX + 0.5 - 0.5) + t, e.y - e.height * e.originY + n); };
+    const X = { MODIFIER_TRANSFER: 4, DISCARD: 5, TM_MODIFIER: 6, EVOLUTION_ITEM_MODIFIER: 7, FORM_CHANGE_ITEM_MODIFIER: 8 };
+    const mon = (i) => ({ name: "Mon" + i, nick: "Nickname" + i, hp: 50 + i, max: 100, level: 10 + i, gender: i % 3 - 1, shiny: i === 2, variant: 1, fusionVariant: 0, fused: i === 3, status: null,
+      isFusion() { return this.fused; }, getNameToRender() { return this.nick; }, getGender() { return this.gender; }, isShiny() { return this.shiny; }, isDoubleShiny() { return this.shiny && this.fused; },
+      getBaseVariant() { return this.variant; }, getVariant() { return this.variant; }, getHpRatio() { return Math.round(this.hp / this.max * 100) / 100; }, getMaxHp() { return this.max; },
+      getIconAtlasKey: () => "atlas", getIconId: () => "f0", getFusionIconAtlasKey: () => "atlas", getFusionIconId: () => "f1", getMoveset: () => [], isTmCompatible: () => true,
+      isEvolutionItemCompatible: () => false, isFormChangeItemCompatible: () => false });
+    const make = (mod) => {
+      const party = [0, 1, 2, 3, 4, 5].map(mon);
+      const v = Object.assign(Object.create(scene), { currentBattle: { double: false, getBattlerCount() { return this.double ? 2 : 1; } }, getPlayerParty: () => party, getMaxExpLevel: () => 14, uiTheme: 0 });
+      const addText = (x, y, t, style) => scene.add.text(x, y, t, { fontFamily: "monospace", fontSize: 48, color: style === 2 ? "#f00000" : "#f8f8f8", padding: { top: 2, bottom: 16 } }).setScale(1 / 6).setShadow(4, 5, "#404040");
+      const tint = (n) => 0x100000 * (n + 1);
+      const { PartyUiHandler, Icons } = mod.makeParty(Phaser, v, { PARTY: 1, PARTY_RED: 2, MESSAGE: 3 }, X, (k) => k, ["NONE", "POISON", "BURN"], { t: (k) => k }, addText,
+        (g) => (g < 0 ? "" : g ? "F" : "M"), (g, s) => (g ? "#f89890" : "#40c8f8"), tint);
+      // the scene class: its icon method (and the marker its rule adds)
+      const ip = Icons.prototype;
+      for (const k of Object.getOwnPropertyNames(ip)) if (k !== "constructor") v[k] = ip[k];
+      const icons = { icons: new Map(), up: 0, getCurrentOffset(m) { return -m * this.up; },
+        addOrUpdate(i, mode) { const e = this.icons.get(i); if (e && e.mode === mode) return; const restY = e ? e.restY : i.y; this.icons.set(i, { mode, restY }); i.y = restY + this.getCurrentOffset(mode); } };
+      const box = scene.add.container(0, 0).setVisible(false), slots = scene.add.container(0, 0);
+      box.add(slots);
+      const h = Object.assign(new PartyUiHandler(), { partyContainer: box, partySlotsContainer: slots, partySlots: [], iconAnimHandler: icons, partyUiMode: 0, cursor: 0, lastCursor: 0, tmMoveId: 1, modifierItemId: 1, partyCancelButton: { select() {} } });
+      return { h, v, party, icons, box };
+    };
+    const describe = (o) => [o.type, o.name, o.x, o.y, o.scaleX, o.scaleY, o.originX, o.originY, o.displayOriginX, o.displayOriginY, o.alpha, o.visible, o.tintTopLeft, !!o.selected, !!o.transfer, !!o.displayList,
+      o.preUpdate ? scene.sys.updateList._active.includes(o) || scene.sys.updateList._pending.includes(o) : "", o.type === "Text" ? [o._text, o.width, o.height, JSON.stringify(o.style.toJSON())] : o.texture ? o.texture.key + "/" + o.frame.name : ""].join() +
+      (o.list ? "[" + o.list.map(describe).join("\n") + "]" : "");
+    const steps = [["same"], ["hp", (p) => { p[0].hp -= 9; }], ["fainted", (p) => { p[1].hp = 0; }], ["status", (p) => { p[2].status = { effect: 1 }; }], ["cured", (p) => { p[2].status = null; }], ["long name", (p) => { p[3].nick = "Averyveryverylongnickname."; }],
+      ["level", (p) => { p[4].level = 15; }], ["order", (p) => { p.push(p.shift()); }], ["released", (p) => { p.splice(2, 1, mon(7)); }], ["variant", (p) => { for (const m of p) m.variant = 2; }],
+      ["icons up", (p, o) => { o.icons.up = 1; }], ["double", (p, o) => { o.v.currentBattle.double = true; }], ["transfer", (p, o) => { o.h.partyUiMode = 4; }], ["TM", (p, o) => { o.h.partyUiMode = 6; }], ["evolution", (p, o) => { o.h.partyUiMode = 7; }], ["back", (p, o) => { o.h.partyUiMode = 0; }]];
+    const a = make(partyChunk), b = make(plain), bad = [];
+    const n0 = globalThis.__pkrPartyStats(), lists = scene.children.list.length;
+    const each = (o, name) => { o.h.populatePartySlots(); const d = o.h.partySlots.map(describe).join("\n"); // then as a player leaves it: another slot picked, one marked for a swap, a text changed
+      o.h.partySlots[o.h.cursor].deselect(); o.h.partySlots[1].select(); o.h.partySlots[2].setTransfer(true); if (name === "level") o.h.partySlots[5].slotDescriptionLabel.setText("able").setVisible(true); o.h.clearPartySlots(); return d; };
+    for (const [name, change] of steps) for (const again of ["", " again"]) {
+      for (const o of [a, b]) if (change && !again) change(o.party, o);
+      const x = each(a, name), y = each(b, name);
+      if (x !== y) { const p = x.split("\n"), q = y.split("\n"), i = p.findIndex((l, k) => l !== q[k]); bad.push(name + again + ": " + p[i] + " <> " + q[i]); }
+    }
+    const n1 = globalThis.__pkrPartyStats(), reused = n1.reused - n0.reused, made = n1.made - n0.made;
+    const left = scene.children.list.length - lists;
+    const parked = a.box.list.length === 2 ? a.box.list[1].list.slice() : [];
+    const idle = parked.length === 6 && !parked.some((s) => s.list.some((o) => o.preUpdate && scene.sys.updateList._active.includes(o) && !scene.sys.updateList._destroy.includes(o)));
+    a.box.destroy(); b.box.destroy();
+    const gone = parked.every((s) => !s.scene); // destroyed with the screen
+    report("phaser4: the party screen's kept slots look as new ones", !bad.length && reused > 80 && left === 0 && idle && gone,
+      bad.slice(0, 3).join(" | ") || JSON.stringify({ reused, made, changed: n1.changed - n0.changed, left, idle, gone }));
+  }
   // js/bootstrap.js: a game render node's shader program is made between frames once the game adds
   // the node, before its first draw (src/gl.c then builds its variant copies ahead of use), and that
   // draw uses it. Phaser's own nodes are left alone.
@@ -790,6 +898,11 @@ async function run() {
     const detail = before !== 0 || made !== 1 ? "programs " + before + " -> " + made :
       progs !== JSON.stringify(Object.keys(node.programManager.programs)) ? "first draw made another: " + progs : "";
     report("phaser4: a game render node's shader program is made before its first draw", !detail, detail);
+  }
+  // js/compat.js: with the Phaser these were written for, nothing is reported as not fitting.
+  {
+    const bad = globalThis.__rt.compat.list().map((i) => i.what + ": " + i.why);
+    report("phaser4: every fast path fits this Phaser (js/compat.js)", !bad.length, bad.join(" | "));
   }
   await nextFrames(game, 3); // a still screen again for the probe
   await probe(game, "probe_verify_gl4.js", "__vf4", 8);

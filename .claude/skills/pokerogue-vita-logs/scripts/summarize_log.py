@@ -47,8 +47,11 @@ def main():
     # ---------------------------------------------------------------- game build, gamefix, compile
     warned = [l for l in lines if l.startswith("[gamefix] WARNING ")]
     gf = [l for l in lines if l.startswith("[gamefix] ") and ": " in l and l not in warned]
-    if gf or warned:
+    compat = [l for l in lines if l.startswith("[compat] ")]
+    if gf or warned or compat:
         p("\n-- game build and gamefix")
+        for l in compat:  # runtime 1.4.3 on, every start: what doesn't fit this game version
+            p(f"  {l[:240]}")
         for l in warned:  # runtime after 1.1.6: a rule its chunk was compiled without
             p(f"  {l[:200]}")
         chunks = OrderedDict()

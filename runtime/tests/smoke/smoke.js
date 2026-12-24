@@ -678,6 +678,80 @@ async function run() {
     const err = (mk) => { try { mk.makeGameData(GameStats, Egg, Ribbons).parseSystemData(bad); return "none"; } catch (e) { return e.name; } };
     eq(err(fixed), err(plain), "error");
   });
+  await check("gamefix: a save is written and uploaded as the same text with fewer calls", async () => {
+    const fixed = await import("./assets/save-Pk7rTstK.js"); // a chunk: src/gamefix.c rewrites it
+    const text = await (await fetch("./assets/save-Pk7rTstK.js")).text();
+    const plain = new Function(text.replace(/export function/g, "function") + "\nreturn { makeSave };")();
+    class Mon { constructor(id) { this.id = id; this.species = { big: id }; this.drop = undefined; } toJSON() { return { ...this, species: this.id * 2, list: [undefined, () => 1, null, NaN, -0, 1e21, 0.1] }; } }
+    class Keyed { toJSON(k) { return "key " + k; } }
+    const system = { trainerId: 7, dexData: {}, names: ["Pok\u00e9mon \u2640 \ud83d\ude00", "q\"\\/\n\t\u0001\u007f\u2028", ""], when: new Date(0), inf: Infinity, no: undefined, fn() {},
+      edge: [0n, 2147483647n, 2147483648n, 2147483649n, 2n ** 70n], neg: -2147483649, k: new Keyed(), ks: [new Keyed()], empty: {}, none: [], nested: [[[]], [{ a: [{}] }]], bool: [true, false],
+      "odd \"key\"": 1, 5: "index key", map: new Map([[1, 2]]), proto: Object.create({ inherited: 1 }) };
+    for (let i = 1; i < 60; i++) system.dexData[i] = { caughtAttr: BigInt(i) << BigInt(i), seenAttr: BigInt(i), ivs: [i, i / 3, -i], s: null };
+    const session = { seed: "abc", party: [new Mon(1), new Mon(2)], money: 1234.5, waveIndex: 3 };
+    const run = async (mod) => {
+      const store = {}, posts = [];
+      const noop = () => {};
+      const O = { ui: { savingIcon: { show: noop, hide: noop } }, sessionSlotId: 2, phaseManager: {} };
+      const oe = {};
+      const { Api, GameData } = mod.makeSave(O, { username: "u" }, oe, (t) => t, (n) => "session" + n, {}, "client-1", async () => [true], (t) => t);
+      oe.savedata = new Api();
+      oe.savedata.doPost = async (url, body) => { posts.push(url, body); return { text: async () => "" }; };
+      const d = new GameData();
+      d.getSystemSaveData = () => system; d.getSessionSaveData = () => session; d.validateSystemData = () => true;
+      const proto = Object.getPrototypeOf(globalThis.localStorage), orig = proto.setItem;
+      proto.setItem = function (k, v) { store[k] = v; };
+      let ok;
+      try { ok = await d.saveAll(true, true); } finally { proto.setItem = orig; }
+      // a second upload alone, after a change: nothing kept from the first
+      session.money++;
+      await oe.savedata.updateAll({ system, session, sessionSlotId: undefined, clientSessionId: "c" });
+      session.money--;
+      return JSON.stringify([ok, store, posts]);
+    };
+    const s0 = globalThis.__pkrSaveStats();
+    const f = await run(fixed), s1 = globalThis.__pkrSaveStats(), p = await run(plain);
+    eq(f, p, "texts");
+    eq(p.length > 5000, true, "the save was written");
+    eq(s1.reused - s0.reused, 2, "texts reused for the upload");
+    // what saveJSON itself writes, and what it leaves to JSON.stringify
+    const N = globalThis.__native, rep = (k, v) => (typeof v == "bigint" ? (v <= 0x80000000 ? Number(v) : v.toString()) : v);
+    for (const [name, o] of [["session", session], ["edges", { e: system.edge, n: system.names, k: system.k, ks: system.ks, d: system.dexData, o: [system.fn, system.inf], u: undefined }]])
+      eq(N.saveJSON(o), JSON.stringify(o, rep), "native: " + name);
+    const loop = {}; loop.self = loop;
+    for (const [name, o] of [["a negative BigInt", { a: -5n }], ["a boxed value", { a: new Number(1) }], ["a lone surrogate", { a: "\ud800" }], ["a cycle", loop], ["a Map", { m: new Map() }]])
+      eq(N.saveJSON(o), undefined, name);
+    let threw = "";
+    try { N.saveJSON({ toJSON() { throw new Error("mine"); } }); } catch (e) { threw = e.message; }
+    eq(threw, "mine", "an exception");
+  });
+  await check("gamefix: the shop's TM lists are worked out once per opening, same offers", async () => {
+    const fixed = await import("./assets/shop-Pk7rTstG.js"); // a chunk: src/gamefix.c rewrites it
+    const text = await (await fetch("./assets/shop-Pk7rTstG.js")).text();
+    const plain = new Function(text.replace(/export function/g, "function") + "\nreturn { makeShop };")();
+    const run = async (mod) => {
+      let lists = 0;
+      const seen = [];
+      const { Pokemon, Phase } = mod.makeShop(() => { lists++; }, (party) => { for (let i = 0; i < 3; i++) seen.push(tms(party)); });
+      const tms = (party) => party.map((p) => { const l = p.getCompatibleTms(true, true, true); const r = l.join(); l.length = 0; return r; }).join("/");
+      const party = [1, 2].map((n) => Object.assign(new Pokemon(), { species: { getTms: () => [1, 2, 3, 4, 5, 6 + n] }, getFormKey: () => "", getFusionFormKey: () => null,
+        fusionSpecies: n === 2 ? { getTms: () => [9, 1] } : null, moveset: [{ moveId: n }], usedTMs: [3], getLevelMoves: () => [[1, 5]] }));
+      const phase = Object.assign(new Phase(), { getPoolType: () => 0, getModifierCount: () => 3, getModifierTypeOptions(n) { seen.push(party[0].getCompatibleTms().join()); return [n, tms(party)]; } });
+      seen.push(phase.start(party));
+      const during = lists;
+      party[0].usedTMs.push(4); // a TM used: the next opening must see it
+      seen.push(tms(party), phase.start(party));
+      // an error in the pool's code leaves nothing kept
+      phase.getPoolType = () => { throw new Error("x"); };
+      try { phase.start(party); } catch (e) { seen.push(e.message); }
+      party[1].usedTMs.push(2);
+      seen.push(tms(party));
+      return [JSON.stringify(seen), during];
+    };
+    const f = await run(fixed), p = await run(plain);
+    eq(f[0], p[0], "lists and offers");
+    eq(f[1] + "/" + p[1], "3/9", "lists worked out in one opening");
+  });
   await check("gamefix: the item transfer list rebuilds only when a quantity changes", async () => {
     const fixed = await import("./assets/party-Pk7rTst3.js"); // a chunk: src/gamefix.c rewrites it
     const text = await (await fetch("./assets/party-Pk7rTst3.js")).text();
@@ -1283,6 +1357,28 @@ async function run() {
       rt.keepGamepadSupport = false; inputController.gamepadSupport = false; await sleep(700);
       eq(inputController.gamepadSupport, false, "left alone with the switch off");
     } finally { rt.renderer = saved; delete rt.keepGamepadSupport; }
+  });
+
+  // js/compat.js: what doesn't fit this "game" is listed on every start (the second reads it beside
+  // the compiled code), and told in a message only when it is new.
+  await check("compat: rules that don't fit are listed at every start and told once", async () => {
+    const RULE = "hatched Pokemon build their battle info on use (hatch)", rt = globalThis.__rt, notices = rt.storageNotices || (rt.storageNotices = []);
+    const before = JSON.parse(__native.readFile("compat.json") || "null"), at = notices.length;
+    rt.compat.add("a sixth", "test"); // (the message names five)
+    const all = rt.compat.check(true), said = notices.splice(at).join("");
+    const rule = all.find((i) => i.what === RULE), file = all.find((i) => i.what === "changes to battle-scene");
+    if (!rule || !/^egg-Pk7rTstE\.js, not applied/.test(rule.why)) return "the rule: " + JSON.stringify(all);
+    if (!file || !all.some((i) => i.what === "all drawing speed-ups")) return "a missing file, no Phaser: " + JSON.stringify(all);
+    eq(all.some((i) => i.what === "changes to egg"), false, "a loaded file listed as missing");
+    if (!before) { if (!said.includes("speed-ups don't fit") || !/- and \d+ more/.test(said)) return "first start's message: " + said; }
+    else if (said !== (before.late.length ? said : "") || said.includes("battle-scene")) return "told again: " + said;
+    if (before && !said.includes("- found while playing")) return "found during play, not told at the next start: " + said;
+    rt.compat.add("found while playing", "test"); // from now on: kept for the next start, no message
+    eq(notices.length, at, "a message during play");
+    if (__native.waitWrites) __native.waitWrites();
+    const kept = JSON.parse(__native.readFile("compat.json"));
+    eq(kept.app, __native.version, "the app's version");
+    eq(kept.late.length + kept.told.filter((n) => n === "found while playing").length, 1, "kept once: " + JSON.stringify(kept));
   });
 
   // ------------------------------------------------------------ connection lost (last: it leaves its dialog open)

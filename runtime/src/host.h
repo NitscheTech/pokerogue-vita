@@ -175,7 +175,9 @@ bool net_connected(void); // Vita: Wi-Fi joined and an address given; elsewhere 
 void net_shutdown(void);
 void host_js_set_interrupt(JSInterruptHandler *cb);
 // Compiled-code cache (js_host.c), used by precompile.c
-char *gamefix_source(const char *url, const char *src, size_t len, size_t *out_len); // gamefix.c
+char *gamefix_source(const char *url, const char *bc_path, const char *src, size_t len, size_t *out_len); // gamefix.c
+void gamefix_loaded(const char *url, const char *bc_path);
+char *gamefix_missed(void);
 bool module_chunk_url(const char *url);                           // "/assets/name-HASH.js": compiled code is keyed by URL
 void module_bytecode_path(const char *url, char *out, size_t n);  // the cache file of such a chunk
 int bytecode_write_flags(const char *src, size_t len);           // JS_WriteObject flags for a chunk

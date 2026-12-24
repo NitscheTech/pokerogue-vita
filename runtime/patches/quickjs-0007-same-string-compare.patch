@@ -1,0 +1,15 @@
+A string compared with itself is equal at once. js_string_eq read both to the end, so `a === a` of a
+long string cost its length: Phaser 4 compares its shader sources (kilobytes) with the ones it
+remembered, the same strings, before every batch it draws.
+
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -5067,6 +5067,8 @@
+ }
+ 
+ static bool js_string_eq(JSString *p1, JSString *p2) {
++    if (p1 == p2) /* PKR */
++        return true;
+     if (p1->len != p2->len)
+         return false;
+     return js_string_memcmp(p1, p2, p1->len) == 0;

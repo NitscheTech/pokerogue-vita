@@ -2741,6 +2741,77 @@ The other three fixes for log322's black first battle frame:
 - Long frames only at start-up (module set-up 5-6 s with two watchdog notes, Continue setup) and the
   2.65 s return to the title, as before.
 
+### Shorter pauses: saving, the party screen, the shop (runtime 1.4.1, 2026-12-21)
+- Where the pauses were in log338 (10 minutes, ~28 s in all): the shop opening 7 x 741 ms, a save
+  9 x 538 ms, the party screen 14 x 285 ms, the enemy's move choice 6 x 444 ms.
+- Measured on the desktop with the live game (1.12.3.2, chunks battle-scene-BGSwRGDZ,
+  loading-scene-D6UBu9pS), fixtures/run-wave163.json and a data folder debug.js that answers the
+  account API locally (nothing is sent to the server). Vita numbers need a log.
+- Save: system and session data were each written with JSON.stringify twice (local copy, upload), the
+  system data with a replacer called for 23,193 members to change 2,168 BigInts. Now written natively
+  (src/js_host.c saveJSON) and the upload made from the same two texts: the texts 15.1 -> 3.2 ms, all
+  of saveAll up to the upload 17.5 -> 5.6 ms. Uploads byte for byte the same.
+- Party screen: 33 texts and ~70 other objects per opening. A slot whose Pokemon shows the same as at
+  the last opening is now kept (js/core.js __pkrPartySlot): an opening with nothing changed 8.7 ->
+  0.4 ms, closing 1.1 -> 0.4 ms. A changed one is made again; a full rebuild takes 6.6 ms (next two
+  points). Kept slots are off the update list: nothing runs for them while the screen is closed.
+- Each slot made a text only to measure the name; it is now the one shown (27 texts).
+- Every new text (menus, shop, party): TextStyle.setStyle went through all ~26 settings (16% of a
+  party opening); now the defaults in one go and only the settings the config has. A canvas's context
+  state is no longer copied on each resize, and its font is set when text is measured or drawn.
+- Shop: each TM entry of the item pool asked all six Pokemon for their TM lists again (43% of that
+  work): now once per opening, 10.1 -> 7.9 ms for the item choice. Same offers in 15 openings.
+- gamefix rules can now carry a guard: a hash of code the rule relies on without rewriting it (minified
+  names ignored). The kept slots need PartySlot and addPokemonIcon unchanged; else the slots are made
+  each time as before and the log says so with the new hash.
+- Not changed: the enemy's move choice (the game's own calculation) and the rest of the shop.
+- Tests: smoke (saves, TM lists), phaser4 (slots kept against new ones over 32 openings), both ways.
+- Switches: __rt.fastSaveJSON, keepPartySlots, keepShopTms = false.
+
+### Batch flushes in C, and the shader check stopped when idle (runtime 1.4.2, 2026-12-22)
+- What else could move to other cores was looked at first: little. A thread for GL calls would save
+  ~0.3 ms of a ~29 ms frame (log338's "in GL draw calls"); the JS heap belongs to one thread. Left as
+  candidates: textures decoded again after an eviction (~100 in 10 minutes, the 14 slowest 30-90 ms)
+  and a save's encryption (~1 of 9 ms on the desktop). QuickJS with -O3 or profile-guided: no gain
+  (desktop, GCC 13).
+- Phaser 4.3's BatchHandlerQuad.run and what it calls (batch entries, texture count, program lookup,
+  uniforms, vertex upload) now run in C: js/fastpath4.js 15 "flushes", src/fastpath4.c "batch
+  flushes". The programs of the last 8 configurations are kept (Phaser keeps one and builds a key
+  string for any other: 4-6 times a frame in the test scene).
+- Desktop, live game 1.12.3.2, battle command menu, drawElements and bufferData switched off,
+  alternating frames (~690 each): a flush 75-78 -> 59-63 us, a frame's render 1.89 -> 1.78 ms (-6%).
+  **The 29% of the profile was not 29% of the time**: samples count JS operations unless sample_ms
+  is set, and this code is many small loops. At the Vita's usual ~15x that is ~2 ms a frame; a log will tell.
+- Tried and left out: comparing the uniforms straight from the program manager, without the program's
+  request list between (~1-2 us per flush, for state shared between two functions).
+- js/bootstrap.js looked through the render nodes before every frame for the first 10 minutes to make
+  shader programs ahead (1.8% of the samples in log338). It now stops when nothing is left to make and
+  starts again when the game adds a node.
+- QuickJS patch 0007: a string compared with itself is equal at once (Phaser compares its shader
+  sources, kilobytes, with themselves at each lookup).
+- Checked: GL calls identical with the group on and off (live battle, frozen: 14 of 14 frame pairs,
+  135 calls; test scene, now with a smooth pixel art texture: 202 calls); a battle turn played; no
+  growth in objects, strings or bytes over 300 frames or 5,000 direct calls. Tests: phaser4 (native
+  flushes, program lookups against Phaser's, the check's stop and start).
+- Off: localStorage PKR_FP4_flushes=0.
+
+### A warning when a game update doesn't fit (runtime 1.4.3, 2026-12-24)
+- The owner's request. Each speed-up already checked the code it replaces and stepped aside when it
+  changed, but only the log said so, and not always: gamefix's warnings were only in the log of the
+  start that compiled the code; a rule whose marker was gone, a file that was renamed, a Phaser class
+  that was gone (its group was never tried) and Phaser not found at all said nothing.
+- js/compat.js collects them. Once per start, 2 s after the title or login screen is up, `[compat]`
+  lines list all of them (or "everything applies"), and a message names those not told before; told
+  ones are in compat.json, forgotten when the app is updated. Found later, during play: only logged,
+  told at the next start. No work in play: the check's frame hook removes itself.
+- gamefix writes a chunk's missed rules beside its compiled code (.miss), read when that is loaded.
+  The six rules for the Phaser 3 game are marked `old`: their missing markers are not reported.
+- An error inside js/fastpath4.js or js/lazy_ui.js (a Phaser without a class they use) no longer
+  stops the game from loading.
+- Checked: live game 1.12.3.3 (Phaser 4.3.0), compiled anew: everything applies. With a fingerprint,
+  a group, a menu's name and a rule made not to fit: all four listed and told, the game played on to a
+  battle; second start: listed, no message. Tests: smoke (both starts), phaser4 (nothing reported).
+
 ### Windows by D-pad, the speed buttons and submit (fork 1.3.3, 2026-12-19; written on 1.2.5 as "1.2.6", not upstream's 1.2.6)
 Not yet run on the console. Written without a build environment; first built 2026-12-19 (Vita and
 desktop, no compile errors). tests/smoke has a check of js/modal_nav.js against stand-ins with the

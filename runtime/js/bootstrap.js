@@ -7,7 +7,7 @@
 (function (g) {
   "use strict";
   const N = g.__native;
-  for (const f of ["core.js", "i18n_cache.js", "dom.js", "canvas2d.js", "webgl.js", "net.js", "storage.js", "input.js", "modal_nav.js", "audio.js", "savecrypt.js", "sprite_gc.js"]) {
+  for (const f of ["core.js", "i18n_cache.js", "dom.js", "canvas2d.js", "webgl.js", "net.js", "storage.js", "compat.js", "input.js", "modal_nav.js", "audio.js", "savecrypt.js", "sprite_gc.js"]) {
     N.loadScript(f);
   }
   const rt = g.__rt, doc = g.document;
@@ -134,6 +134,7 @@
   function onPhaser(P) {
     if (!P || !P.Renderer || !P.Renderer.WebGL || rt.phaserPatched) return;
     rt.phaserPatched = true;
+    rt.compat.ok("all drawing speed-ups");
     // Phaser 4 (the game since 2026-12; exposed by src/gamefix.c's "Phaser reachable as
     // window.Phaser"): the renderer is found through Game.boot, and only what doesn't depend on
     // Phaser 3.90's internals runs (input hooks, lazy UI, the stat-sprite cleanup); the pipeline,
@@ -240,10 +241,29 @@
   function programsAhead(game, P) {
     const RN = P.Renderer && P.Renderer.WebGL && P.Renderer.WebGL.RenderNodes, ours = new Set(), done = new Set();
     if (RN) for (const k in RN) if (typeof RN[k] === "function") ours.add(RN[k]);
-    const until = Date.now() + 600000;
+    const mgrOf = () => game.renderer && game.renderer.renderNodes;
+    // Runs before frames only while there is something to do: from the start, and again when a node
+    // is added (it looked through the nodes before every frame for 10 minutes until 1.4.2: ~2% of a
+    // battle frame's JS on the console).
+    let learned = null, listening = false; // (learned: once the renderer has its render nodes)
+    const listen = (on) => {
+      if (on === listening) return;
+      listening = on;
+      if (on) game.events.on("prerender", check); else game.events.off("prerender", check);
+    };
     const check = () => {
-      const nodes = game.renderer && game.renderer.renderNodes && game.renderer.renderNodes._nodes;
+      const mgr = mgrOf(), nodes = mgr && mgr._nodes;
       if (!nodes) return;
+      if (!learned) {
+        learned = programsLearned(game, P, ours);
+        const add = mgr.addNode;
+        if (typeof add === "function") mgr.addNode = function () {
+          const r = add.apply(this, arguments);
+          learned.nodeAdded();
+          listen(true);
+          return r;
+        };
+      }
       for (const name in nodes) {
         const n = nodes[name], pm = n && n.programManager;
         if (!pm || done.has(n) || ours.has(n.constructor) || typeof pm.getCurrentProgramSuite !== "function") continue;
@@ -257,12 +277,10 @@
           N.log("[phaser] " + name + ": shader program not made ahead (" + e + ")");
         }
       }
-      (learned || (learned = programsLearned(game, P, ours))).step();
-      // (the game adds its nodes while it loads; looked for until 10 minutes after start)
-      if (Date.now() > until) game.events.off("prerender", check);
+      if (!learned.step()) listen(false);
     };
-    let learned = null; // (once the renderer has its render nodes)
-    game.events.on("prerender", check);
+    rt.programsAheadListening = () => listening; // (tests/phaser4)
+    listen(true);
   }
   // Phaser's own programs, and the game's in other configurations, made ahead too. Phaser builds a
   // program the first time a node draws with a configuration it hasn't drawn with: a shape with a
@@ -281,7 +299,7 @@
   function programsLearned(game, P, phaserNodes) {
     const FILE = "shader-programs.json", MAX = 64;
     const r = game.renderer, mgr = r.renderNodes, factory = r.shaderProgramFactory;
-    const none = { step() {} };
+    const none = { step() { return false; }, nodeAdded() {} };
     if (!mgr || !factory || typeof factory.createShaderProgram !== "function" || typeof factory.getShaderProgram !== "function") return none;
     let list = [];
     try {
@@ -330,18 +348,23 @@
       return program;
     };
     // One a frame, once its node exists (Phaser's own nodes are made for it, as their first use would).
+    // Returns whether to go on at the next frame: not once every entry left waits for a node of the
+    // game's that isn't there yet.
+    let waited = 0;
     const step = () => {
-      if (!queue.length) return;
+      if (!queue.length) return false;
       const e = queue[0];
       let n = mgr._nodes[e.node];
       if (!n) {
         const ctor = mgr._nodeConstructors && mgr._nodeConstructors[e.node];
-        if (!ctor || !phaserNodes.has(ctor)) { queue.push(queue.shift()); return; } // the game's: not added yet
+        if (!ctor || !phaserNodes.has(ctor)) { queue.push(queue.shift()); return ++waited < queue.length; }
         n = mgr.getNode(e.node);
       }
+      waited = 0;
       queue.shift();
       build(n, e);
       if (!queue.length && made) N.log("[phaser] " + made + " shader programs made ahead of their first draw (" + madeMs + " ms)");
+      return queue.length > 0;
     };
     const build = (n, e) => {
       const cfg = n && n.programManager && n.programManager.currentConfig;
@@ -360,8 +383,7 @@
         N.log("[phaser] shader program for " + e.node + " not made ahead (" + err + ")");
       } finally { replaying = false; }
     };
-    // (entries for game nodes that never appear wait until the 10 minutes are over)
-    return { step };
+    return { step, nodeAdded() { waited = 0; } };
   }
   function onPhaser4(P) {
     const GP = P.Game && P.Game.prototype, gboot = GP && GP.boot;
@@ -376,8 +398,13 @@
     statSpriteCleanup(P);
     viewReport();
     for (const f of rt.onPhaserLoaded) f(P);
-    N.loadScript("lazy_ui.js");
-    N.loadScript("fastpath4.js");
+    // An error in one of them (a Phaser with other classes) must not stop the game from loading.
+    for (const [f, what] of [["lazy_ui.js", "menus built on first use"], ["fastpath4.js", "all drawing speed-ups"]]) {
+      try { N.loadScript(f); } catch (e) {
+        N.log("[phaser] " + f + " failed: " + e + "\n" + (e && e.stack));
+        rt.compat.add(what, f + " failed: " + e);
+      }
+    }
     const on = g.localStorage.getItem("PKR_FASTPATH") !== "0";
     if (rt.fastpath4) rt.fastpath4.set(on);
     N.log("[phaser] " + P.VERSION + ": Phaser 4 fast paths " + (on ? "enabled" : "disabled") + "; Phaser 3.90's patches are off");
